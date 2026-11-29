@@ -1,461 +1,1095 @@
-// 운동 코치 본체: 로그인, 서버, 오늘 화면, 대화, 마이크, 탭. 일반 script(관리자 규칙: ES Module 금지).
+// 운동 코치 본체: 5탭(홈·코치·달력·성장·루틴), 통합 대화, 세트 첨부 트레이, 2컷 모션 시트, 설정.
+// 일반 script(관리자 규칙: ES Module 금지)
 (function () {
-const G = window.Gym;
-const { $, el } = G;
+  const G = window.Gym;
+  const { $, el } = G;
 
-// 배포판(admin.cheesehistory.com/gym/)은 코치 서버(Cloud Function)를 부르고, 관리자 로그인 토큰을 쓴다.
-const IS_REMOTE = !["localhost", "127.0.0.1"].includes(location.hostname);
-const API_BASE = IS_REMOTE ? "https://asia-northeast3-cheese-history-platform.cloudfunctions.net/gymCoach" : "";
-const TOKEN_KEY = "cheese_gym_token";
-function goLogin() {
-  localStorage.removeItem(TOKEN_KEY);
-  location.href = "/?return=" + encodeURIComponent(location.pathname);
-}
-function authHeader() {
-  const t = localStorage.getItem(TOKEN_KEY);
-  return IS_REMOTE && t ? { authorization: "Bearer " + t } : {};
-}
-function tokenAlive() {
-  try {
-    const body = (localStorage.getItem(TOKEN_KEY) || "").split(".")[0];
-    const p = JSON.parse(atob(body.replace(/-/g, "+").replace(/_/g, "/")));
-    return p.exp > Date.now();
-  } catch { return false; }
-}
+  // 배포판(admin.cheesehistory.com/gym/)은 Cloud Function 코치 서버를 부르고, 관리자 로그인 토큰을 쓴다.
+  const IS_REMOTE = !["localhost", "127.0.0.1"].includes(location.hostname);
+  const API_BASE = IS_REMOTE ? "https://asia-northeast3-cheese-history-platform.cloudfunctions.net/gymCoach" : "";
+  const TOKEN_KEY = "cheese_gym_token";
 
-let S = null; // 서버 상태
-let viewType = null; // 오늘 카드에 보이는 루틴
-let pendingImage = null;
-let busy = false;
-let currentView = "today";
-
-// ---------- 서버 ----------
-async function api(path, opts = {}) {
-  const headers = { "content-type": "application/json", ...authHeader(), ...(opts.headers || {}) };
-  const pc = localStorage.getItem("passcode");
-  if (pc && !IS_REMOTE) headers["x-passcode"] = pc;
-  const res = await fetch(API_BASE + path, { ...opts, headers });
-  if (res.status === 401) {
-    if (IS_REMOTE) { goLogin(); throw new Error("로그인이 필요합니다."); }
-    const v = prompt("앱 암호를 입력해 주세요");
-    if (v) { localStorage.setItem("passcode", v); return api(path, opts); }
+  function goLogin() {
+    localStorage.removeItem(TOKEN_KEY);
+    location.href = "/?return=" + encodeURIComponent(location.pathname);
   }
-  const data = await res.json().catch(() => ({ error: "서버 응답을 읽지 못했습니다." }));
-  if (!res.ok) throw new Error(data.error || `오류 ${res.status}`);
-  return data;
-}
-
-G.api = api; // 달력(지난 대화)·사진에서 쓴다
-
-async function load() {
-  S = await api("/api/state");
-  if (!viewType) viewType = ["A", "B"].includes(S.todaySession?.type) ? S.todaySession.type : S.nextType;
-  render();
-  renderChat();
-}
-
-function render() {
-  $("#topCost").textContent = `이번 달 ${G.money(S.cost.month)}`;
-  renderHero();
-  renderWeek();
-  renderRoutineCard();
-  renderQuick();
-  renderRoutineTab();
-  if (currentView === "calendar") G.renderCalendar(S, $("#calRoot"));
-  if (currentView === "growth") G.renderGrowth(S, $("#growthRoot"));
-}
-
-// ---------- 오늘: 상태 카드 ----------
-function lastWeightBefore(type, date) {
-  for (let i = S.sessions.length - 1; i >= 0; i--) {
-    const s = S.sessions[i];
-    if (s.date < date && s.type === type) return s;
+  function authHeader() {
+    const t = localStorage.getItem(TOKEN_KEY);
+    return IS_REMOTE && t ? { authorization: "Bearer " + t } : {};
   }
-  return null;
-}
-function lastWeightType() {
-  for (let i = S.sessions.length - 1; i >= 0; i--) if (G.isWeight(S.sessions[i])) return S.sessions[i].type;
-  return null;
-}
+  function tokenAlive() {
+    try {
+      const body = (localStorage.getItem(TOKEN_KEY) || "").split(".")[0];
+      const p = JSON.parse(atob(body.replace(/-/g, "+").replace(/_/g, "/")));
+      return p.exp > Date.now();
+    } catch { return false; }
+  }
 
-function renderHero() {
-  const t = S.todaySession;
-  const streak = G.weekStreak(S.sessions, S.today);
-  const kicker = el("p", { class: "hero-kicker" }, `${G.md(S.today)}(${S.weekday}) 오늘`,
-    streak ? el("span", { class: "streak" }, `주 3회 ${streak}주 연속`) : null);
-  let title, sub = [], next, cta = null, meter = null, ring = null;
-  const weightNow = t && G.isWeight(t);
-  const wk = G.weekSummary(S.sessions, S.today);
+  // ---------- 앱 상태 ----------
+  let S = null;
+  let currentView = "home";
+  let routineTabType = "A";
+  let activeExId = null;      // 코치 HUD에서 현재 포커스한 종목 ID
+  let pendingImage = null;
+  let busy = false;
 
-  if (weightNow) {
-    const plan = S.routines[t.type] || [];
-    const done = plan.filter((r) => (t.exercises.find((e) => e.id === r.id)?.sets.length || 0) >= r.sets).length;
-    const vol = G.volume(t);
-    const prev = lastWeightBefore(t.type, S.today);
-    const pv = prev ? G.volume(prev) : 0;
-    title = t.finished ? `${t.type}루틴 완료` : `${t.type}루틴 하는 중`;
-    ring = G.ring(t.finished ? 1 : done / Math.max(1, plan.length), t.finished ? "✓" : `${done}/${plan.length}`, "종목");
-    sub.push(`${done}/${plan.length}종목 · ${G.setCount(t)}세트 · 운동량 ${G.num(vol)}kg`);
-    if (pv) {
-      const pct = Math.round(((vol - pv) / pv) * 100);
-      meter = el("div", { class: "meter", role: "img", "aria-label": `지난 ${t.type}루틴 운동량 대비 ${Math.round((vol / pv) * 100)}%` },
-        el("div", { class: "meter-bar" }, el("i", { style: `width:${Math.min(100, (vol / pv) * 100)}%` }), vol > pv ? el("b", { class: "meter-over" }) : null),
-        el("span", {}, vol >= pv ? `지난 ${t.type}(${G.md(prev.date)})보다 +${pct}%` : `지난 ${t.type}(${G.md(prev.date)}) ${G.num(pv)}kg까지 ${G.num(pv - vol)}kg 남음`));
+  // 사용자 설정 (로컬 저장)
+  const PREFS = {
+    theme: localStorage.getItem("gym_theme") || "light",
+    restSec: Number(localStorage.getItem("gym_rest_sec")) || 90,
+    showMic: localStorage.getItem("gym_mic") === "1",
+  };
+
+  // 세트 첨부 트레이 상태
+  const tray = {
+    open: false,
+    exId: null,
+    kg: 20,
+    reps: 12,
+    feel: "적당",
+  };
+
+  // 휴식 타이머 상태 (1초 틱은 DOM 전체를 다시 그리지 않고 #restClock만 갱신)
+  let restLeft = 0;
+  let restTimer = null;
+
+  // 종목 상세 모션/템포 타이머
+  let motionTimer = null;
+
+  function applyPrefs() {
+    document.body.dataset.theme = PREFS.theme === "dark" ? "dark" : "light";
+    const meta = $("#themeColorMeta");
+    if (meta) meta.setAttribute("content", PREFS.theme === "dark" ? "#0f1115" : "#f2f4f7");
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const micBtn = $("#micBtn");
+    if (micBtn) micBtn.hidden = !(SR && PREFS.showMic);
+  }
+  applyPrefs();
+
+  // ---------- 서버 ----------
+  async function api(path, opts = {}) {
+    const headers = { "content-type": "application/json", ...authHeader(), ...(opts.headers || {}) };
+    const pc = localStorage.getItem("passcode");
+    if (pc && !IS_REMOTE) headers["x-passcode"] = pc;
+    const res = await fetch(API_BASE + path, { ...opts, headers });
+    if (res.status === 401) {
+      if (IS_REMOTE) { goLogin(); throw new Error("로그인이 필요합니다."); }
+      const v = prompt("앱 암호를 입력해 주세요");
+      if (v) { localStorage.setItem("passcode", v); return api(path, opts); }
     }
-    next = t.finished ? "내일 추천: 유산소 걷기 30분" : null;
-  } else if (t) {
-    const ca = (t.cardio || []).map((c) => `${c.kind} ${c.minutes ?? "?"}분`).join(" · ");
-    title = t.type === "유산소" ? (t.finished || ca ? "유산소 완료" : "유산소 하는 중") : (t.typeNote || "오늘 기록");
-    if (ca) sub.push(ca);
-    const min = (t.cardio || []).reduce((a, c) => a + (c.minutes || 0), 0);
-    ring = G.ring(Math.min(1, min / 30), min ? `${min}` : "0", "분");
-    const nt = lastWeightType() === "A" ? "B" : "A";
-    next = `다음 웨이트: ${nt}루틴`;
-  } else {
-    const nt = S.nextType;
-    const prev = lastWeightBefore(nt, S.today);
-    title = `오늘은 ${nt}루틴 차례`;
-    ring = G.ring(Math.min(1, wk.weights / 3), `${wk.weights}/3`, "이번 주");
-    if (prev) sub.push(`지난 ${nt} ${G.md(prev.date)}: ${prev.exercises.length}종목 · 운동량 ${G.num(G.volume(prev))}kg, 이번엔 넘어 보세요`);
-    cta = el("div", { class: "hero-cta" },
-      el("button", { class: "cta", type: "button", onclick: () => send(`${nt}루틴 시작할게`) }, `${nt}루틴 시작`),
-      el("button", { class: "cta ghost", type: "button", onclick: () => send("오늘은 유산소만 할게") }, "유산소만"));
+    const data = await res.json().catch(() => ({ error: "서버 응답을 읽지 못했습니다." }));
+    if (!res.ok) throw new Error(data.error || `오류 ${res.status}`);
+    return data;
   }
-  $("#hero").className = `hero ${weightNow ? (t.type === "A" ? "h-a" : "h-b") : t?.type === "유산소" ? "h-c" : ""}`;
-  $("#hero").replaceChildren(...[kicker,
-    el("div", { class: "hero-main" },
-      el("div", { class: "hero-text" },
-        el("h1", { class: "hero-title" }, title),
-        ...sub.map((x) => el("p", { class: "hero-sub" }, x))),
-      ring),
-    meter, cta,
-    next ? el("p", { class: "hero-next" }, next) : null].filter(Boolean));
-  renderNextUp();
-}
+  G.api = api;
 
-// ---------- 오늘: 다음 종목(운동 중일 때만) ----------
-let listOpen = null; // 사용자가 루틴 목록을 직접 펼치거나 접었으면 그 선택을 따른다
-function renderNextUp() {
-  const box = $("#nextUp");
-  const t = S.todaySession;
-  const inSession = t && G.isWeight(t) && !t.finished;
-  const card = $("#todayCard");
-  const folded = listOpen == null ? !!inSession : !listOpen;
-  card.classList.toggle("folded", folded);
-  $("#foldBtn").textContent = folded ? "전체 보기" : "접기";
-  $("#foldBtn").setAttribute("aria-expanded", String(!folded));
-  if (!inSession) { box.hidden = true; return; }
-  const plan = S.routines[t.type] || [];
-  const left = plan.filter((r) => (t.exercises.find((e) => e.id === r.id)?.sets.length || 0) < r.sets);
-  box.hidden = false;
-  if (!left.length) {
-    box.replaceChildren(el("p", { class: "nu-label" }, "루틴 끝"),
-      el("p", { class: "nu-name" }, "오늘 루틴을 다 했어요"),
-      el("div", { class: "nu-actions" }, el("button", { class: "cta dark", type: "button", onclick: () => send("끝!") }, "마무리하기")));
-    return;
-  }
-  // 하다 만 종목이 있으면 그것, 아니면 순서대로 다음
-  const r = left.find((x) => t.exercises.some((e) => e.id === x.id)) || left[0];
-  const doneSets = t.exercises.find((e) => e.id === r.id)?.sets.length || 0;
-  box.replaceChildren(
-    el("p", { class: "nu-label" }, doneSets ? `하는 중 · ${doneSets}/${r.sets}세트` : `다음 종목 · 남은 ${left.length}개`),
-    el("button", { class: "nu-name", type: "button", onclick: () => openSheet(r) }, r.ko, el("small", {}, r.ja || "")),
-    el("p", { class: "nu-target" }, el("b", {}, `${r.kg}kg`), ` × ${r.reps}회 × ${r.sets}세트`,
-      r.last ? el("span", {}, `지난번 ${G.setsText(r.last.sets)}`) : null),
-    el("div", { class: "nu-actions" },
-      el("button", { class: "cta dark", type: "button", onclick: () => send(doneSets ? `${r.ko} ${doneSets + 1}세트 할게` : `${r.ko} 할게`) }, doneSets ? "다음 세트" : "시작"),
-      el("button", { class: "cta soft", type: "button", onclick: () => send(`${r.ko} 사람 있어`) }, "사람 있어")));
-}
-
-// ---------- 오늘: 이번 주 ----------
-function renderWeek() {
-  const w = G.weekSummary(S.sessions, S.today);
-  const cells = w.days.map(({ d, type }) => {
-    const meta = type ? G.TYPE[type] : null;
-    return el("div", { class: `wk-day${d === S.today ? " today" : ""}${d > S.today ? " future" : ""}` },
-      el("span", { class: "wk-wd" }, G.wd(d)),
-      el("span", { class: `wk-dot ${meta ? meta.cls : ""}` }, meta ? meta.short : Number(d.slice(8))));
-  });
-  const goal = (n, max, label, cls) => el("div", { class: "goal" },
-    el("span", {}, label, el("b", {}, ` ${n}/${max}`)),
-    el("div", { class: "goal-bar" }, el("i", { class: cls, style: `width:${Math.min(100, (n / max) * 100)}%` })));
-  $("#week").replaceChildren(el("div", { class: "wk-row" }, cells),
-    el("div", { class: "goals" }, goal(w.weights, 3, "이번 주 웨이트", "t-a"), goal(w.cardio, 2, "유산소", "t-c")));
-}
-
-// ---------- 오늘: 루틴 카드 ----------
-const PLAY_ICON = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 5.5v13l10-6.5z"/></svg>';
-function renderRoutineCard() {
-  document.querySelectorAll("#typeSeg button").forEach((b) => b.classList.toggle("on", b.dataset.type === viewType));
-  const t = S.todaySession;
-  const plan = S.routines[viewType];
-  const doneN = plan.filter((r) => (t?.exercises.find((e) => e.id === r.id)?.sets.length || 0) >= r.sets).length;
-  $("#progressText").textContent = t && t.type === viewType ? `${doneN}/${plan.length} 완료` : `${plan.length}종목`;
-  const list = $("#exList");
-  list.replaceChildren();
-  plan.forEach((r, i) => {
-    const today = t?.exercises.find((e) => e.id === r.id);
-    const n = today?.sets.length || 0;
-    const isDone = n >= r.sets;
-    list.append(el("li", { class: `ex${isDone ? " done" : n ? " doing" : ""}` },
-      el("span", { class: "ex-num", "aria-hidden": "true" }, isDone ? "✓" : i + 1),
-      el("button", { class: "ex-main", type: "button", onclick: () => openSheet(r) },
-        el("span", { class: "ex-name" }, r.ko, el("small", {}, r.ja || "")),
-        el("span", { class: "ex-target" }, el("b", {}, `${r.kg}kg`), ` × ${r.reps}회 × ${r.sets}세트`),
-        r.last ? el("span", { class: "ex-last" }, `지난번 ${G.md(r.last.date)}  ${G.setsText(r.last.sets)}`) : null,
-        today ? el("span", { class: "ex-today" }, today.sets.map((s, k) => el("span", { class: "chip" }, `${k + 1}세트 ${G.setsText([s])}`))) : null),
-      el("button", { class: "ex-go", type: "button", "aria-label": `${r.ko} 하기`, onclick: () => send(`${r.ko} 할게`) })));
-    list.lastChild.querySelector(".ex-go").innerHTML = PLAY_ICON;
-  });
-  if (t) {
-    const ids = new Set(plan.map((r) => r.id));
-    for (const e of t.exercises.filter((x) => !ids.has(x.id))) {
-      list.append(el("li", { class: "ex extra" }, el("span", { class: "ex-num" }, "+"),
-        el("div", { class: "ex-main" }, el("span", { class: "ex-name" }, e.name, el("small", {}, "루틴 밖")),
-          el("span", { class: "ex-today" }, e.sets.map((s, k) => el("span", { class: "chip" }, `${k + 1}세트 ${G.setsText([s])}`))))));
-    }
-  }
-}
-
-$("#typeSeg").addEventListener("click", (e) => {
-  const b = e.target.closest("button");
-  if (!b) return;
-  viewType = b.dataset.type;
-  renderRoutineCard();
-});
-$("#foldBtn").addEventListener("click", () => {
-  listOpen = $("#todayCard").classList.contains("folded");
-  renderNextUp();
-});
-
-// ---------- 키보드가 열리면 탭·머리·빠른 버튼을 숨겨 대화 자리를 넓힌다(터치 화면) ----------
-const touch = matchMedia("(pointer: coarse)").matches;
-$("#input").addEventListener("focus", () => {
-  if (!touch) return;
-  document.body.classList.add("kbd");
-  setTimeout(scrollFeed, 250);
-});
-$("#input").addEventListener("blur", () => setTimeout(() => {
-  if (document.activeElement !== $("#input")) document.body.classList.remove("kbd");
-}, 120));
-
-// ---------- 종목 설명 ----------
-function openSheet(r) {
-  $("#sheetPart").textContent = r.part || "";
-  $("#sheetTitle").textContent = r.ko;
-  $("#sheetJa").textContent = r.ja || "";
-  $("#sheetCues").replaceChildren(...r.cues.map((c) => el("li", {}, c)));
-  const pts = G.series(S.sessions, r.id);
-  const best = pts.length ? pts.reduce((a, b) => (b.kg > a.kg ? b : a)) : null;
-  $("#sheetStats").replaceChildren(
-    el("div", {}, el("span", {}, "목표"), el("b", {}, `${r.kg}kg`), el("small", {}, `${r.reps}회 × ${r.sets}세트`)),
-    el("div", {}, el("span", {}, "지난번"), el("b", {}, r.last ? `${Math.max(...r.last.sets.map((s) => s.kg || 0))}kg` : "-"), el("small", {}, r.last ? G.md(r.last.date) : "")),
-    el("div", {}, el("span", {}, "최고"), el("b", {}, best ? `${best.kg}kg` : "-"), el("small", {}, best ? `${best.reps ?? "?"}회 · ${G.md(best.date)}` : "")),
-  );
-  const extra = [];
-  if (r.steps) extra.push(`이 헬스장 무게 칸: ${r.steps.join(" / ")}kg`);
-  if (r.note) extra.push(r.note);
-  if (extra.length) $("#sheetStats").append(el("p", { class: "sheet-note" }, extra.join(" · ")));
-  $("#sheetGo").onclick = () => { $("#sheet").close(); send(`${r.ko} 할게`); };
-  $("#sheet").showModal();
-}
-
-// ---------- 대화 ----------
-function renderChat() {
-  const box = $("#chat");
-  box.replaceChildren();
-  if (!S.display.length) {
-    box.append(el("p", { class: "empty" }, "헬스장에 도착하면 몸 상태와 함께 말을 걸어 주세요.", el("br"),
-      "세트를 말하면 코치가 알아서 기록해요."));
-  }
-  for (const m of S.display) addMsg(m.role, m.text + (m.image ? (m.text ? "\n[사진]" : "[사진]") : ""), m.t, false, m.model);
-  // 운동 중이면 대화 끝으로, 아니면 맨 위(오늘 카드)부터 보이게
-  const t = S.todaySession;
-  if (t && !t.finished && S.display.length) scrollFeed();
-  else $("#feed").scrollTop = 0;
-}
-function scrollFeed() {
-  const f = $("#feed");
-  f.scrollTop = f.scrollHeight;
-}
-function addMsg(role, text, t, scroll = true, model = "") {
-  const box = $("#chat");
-  box.querySelector(".empty")?.remove();
-  const time = t ? new Date(t).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false }) : "";
-  const n = el("div", { class: `msg ${role}` });
-  G.fillText(n, text, role === "coach");
-  // 어느 모델이 답했는지(판단은 Opus, 기록은 Sonnet)
-  if (time) n.append(el("span", { class: "when" }, model ? `${time} · ${model === "opus" ? "Opus" : "Sonnet"}` : time));
-  box.append(n);
-  if (scroll) scrollFeed();
-  return n;
-}
-
-function renderQuick() {
-  const t = S.todaySession;
-  const items = t && !t.finished
-    ? ["다음은?", "사람 있어", "어깨가 좀 불편해", "끝!"]
-    : t ? ["오늘 요약해 줘", "내일은 뭐 해?"] : ["헬스장 왔어", "컨디션이 별로야", "오늘 뭐 하면 좋을까?"];
-  $("#quick").replaceChildren(...items.map((q) => el("button", { type: "button", onclick: () => send(q) }, q)));
-}
-
-async function send(text) {
-  if (busy) return;
-  const image = pendingImage;
-  if (!text.trim() && !image) return;
-  busy = true;
-  $("#sendBtn").disabled = true;
-  if (currentView !== "today") switchView("today");
-  addMsg("user", text + (image ? (text ? "\n[사진]" : "[사진]") : ""), new Date().toISOString());
-  $("#input").value = "";
-  autoGrow();
-  clearPhoto();
-  const wait = addMsg("coach wait", "");
-  wait.append(el("span", { class: "dots", "aria-label": "답을 쓰는 중" }, el("i"), el("i"), el("i")));
-  try {
-    const out = await api("/api/chat", { method: "POST", body: JSON.stringify({ text, image }) });
-    wait.remove();
-    addMsg("coach", out.reply, new Date().toISOString(), true, out.model);
-    const fresh = await api("/api/state"); // 루틴 목표·오늘 기록이 바뀌었을 수 있다
-    S = fresh;
-    if (["A", "B"].includes(S.todaySession?.type)) viewType = S.todaySession.type;
+  async function load() {
+    S = await api("/api/state");
+    routineTabType = ["A", "B"].includes(S.todaySession?.type) ? S.todaySession.type : S.nextType;
+    syncActiveExercise();
     render();
-  } catch (err) {
-    wait.remove();
-    addMsg("err", err.message);
-  } finally {
-    busy = false;
-    $("#sendBtn").disabled = false;
+    renderChat();
   }
-}
 
-$("#composer").addEventListener("submit", (e) => { e.preventDefault(); send($("#input").value); });
-$("#input").addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey && !e.isComposing && matchMedia("(pointer: fine)").matches) {
+  function getActivePlan() {
+    const t = S?.todaySession;
+    const type = t && G.isWeight(t) ? t.type : S?.nextType || "A";
+    return S?.routines?.[type] || [];
+  }
+
+  function getActiveExercise() {
+    const t = S?.todaySession;
+    const plan = getActivePlan();
+    if (!plan.length) return null;
+    if (activeExId) {
+      const found = plan.find((r) => r.id === activeExId);
+      if (found) return found;
+    }
+    if (t && G.isWeight(t)) {
+      const left = plan.filter((r) => (t.exercises.find((e) => e.id === r.id)?.sets.length || 0) < r.sets);
+      const partial = left.find((x) => t.exercises.some((e) => e.id === x.id));
+      return partial || left[0] || plan[0];
+    }
+    return plan[0];
+  }
+
+  function syncActiveExercise(forceExId) {
+    if (forceExId) activeExId = forceExId;
+    const r = getActiveExercise();
+    if (!r) return;
+    activeExId = r.id;
+    if (tray.exId !== r.id) {
+      tray.exId = r.id;
+      const done = S?.todaySession?.exercises?.find((e) => e.id === r.id)?.sets || [];
+      const lastSet = done.at(-1);
+      tray.kg = typeof lastSet?.kg === "number" ? lastSet.kg : (typeof r.kg === "number" ? r.kg : 20);
+      tray.reps = typeof lastSet?.reps === "number" ? lastSet.reps : (parseTargetReps(r.reps) || 12);
+      tray.feel = "적당";
+    }
+  }
+
+  function parseTargetReps(reps) {
+    if (typeof reps === "number") return reps;
+    const m = String(reps || "").match(/\d+/);
+    return m ? Number(m[0]) : 12;
+  }
+
+  function render() {
+    if (!S) return;
+    const streak = G.weekStreak(S.sessions, S.today);
+    $("#topSub").textContent = `${G.md(S.today)}(${S.weekday}) · LifeFit`;
+    const ts = $("#topStreak");
+    if (streak > 0) {
+      ts.textContent = `${streak}주 연속`;
+      ts.hidden = false;
+    } else {
+      ts.hidden = true;
+    }
+    renderHome();
+    renderCoachHud();
+    renderSetTray();
+    renderQuick();
+    renderRoutineTab();
+    if (currentView === "calendar") G.renderCalendar(S, $("#calRoot"));
+    if (currentView === "growth") G.renderGrowth(S, $("#growthRoot"));
+  }
+
+  // ---------- 공통 계산 ----------
+  function lastWeightBefore(type, date) {
+    for (let i = S.sessions.length - 1; i >= 0; i--) {
+      const s = S.sessions[i];
+      if (s.date < date && s.type === type) return s;
+    }
+    return null;
+  }
+
+  function monthVolume() {
+    const ym = S.today.slice(0, 7);
+    return S.sessions.filter((s) => s.date.slice(0, 7) === ym).reduce((a, s) => a + G.volume(s), 0);
+  }
+
+  function monthRecordsCount() {
+    const ids = S.catalog.map((c) => c.id);
+    const recs = G.records(S.sessions, ids);
+    const ym = S.today.slice(0, 7);
+    return recs.filter((r) => r.date.slice(0, 7) === ym).length;
+  }
+
+  function getCautions() {
+    const raw = S?.profile?.cautions;
+    if (Array.isArray(raw)) return raw.filter(Boolean);
+    if (typeof raw === "string" && raw.trim()) {
+      return raw.split(/\.\s+|\n+/).map((s) => s.trim().replace(/\.$/, "")).filter(Boolean);
+    }
+    return [];
+  }
+
+  function cautionParts(list) {
+    const parts = [];
+    for (const item of list) {
+      const idx = item.indexOf(":");
+      if (idx > 0 && idx <= 12) parts.push(item.slice(0, idx).trim());
+    }
+    return parts;
+  }
+
+  // ---------- 1. 홈 대시보드 ----------
+  function renderHome() {
+    const t = S.todaySession;
+    const wk = G.weekSummary(S.sessions, S.today);
+    const weightNow = t && G.isWeight(t);
+    const nt = S.nextType;
+    const prev = lastWeightBefore(weightNow ? t.type : nt, S.today);
+    const rm = G.roadmapSummary ? G.roadmapSummary(S) : null;
+
+    let kicker = `${G.md(S.today)}(${S.weekday}) · 이번 주 현황`;
+    let title = `오늘은 ${nt}루틴 차례`;
+    let sub = prev ? `지난 ${nt}(${G.md(prev.date)}) ${G.num(G.volume(prev))}kg · 컨디션에 맞춰 시작해 보세요` : `${S.routines[nt]?.length || 0}종목 준비됨`;
+    let ringEl = G.ring(Math.min(1, wk.weights / 3), `${wk.weights}/3`, "주간 웨이트");
+
+    let ctaTitle = `${nt}루틴 시작하기`;
+    let ctaSub = `${S.routines[nt]?.length || 0}종목 · 코치와 바로 시작`;
+    let ctaAction = () => askCoach(`${nt}루틴 시작할게`, { sendNow: true });
+
+    if (weightNow) {
+      const plan = S.routines[t.type] || [];
+      const done = plan.filter((r) => (t.exercises.find((e) => e.id === r.id)?.sets.length || 0) >= r.sets).length;
+      const vol = G.volume(t);
+      if (t.finished) {
+        title = `${t.type}루틴 완료`;
+        sub = `${done}/${plan.length}종목 · ${G.setCount(t)}세트 · ${G.num(vol)}kg`;
+        ringEl = G.ring(1, "✓", "완료");
+        ctaTitle = "코치와 오늘 운동 정리하기";
+        ctaSub = "회복 팁 · 다음 루틴 상담";
+        ctaAction = () => switchView("coach");
+      } else {
+        title = `${t.type}루틴 진행 중`;
+        sub = `${done}/${plan.length}종목 완료 · 현재 ${G.setCount(t)}세트 · ${G.num(vol)}kg`;
+        ringEl = G.ring(done / Math.max(1, plan.length), `${done}/${plan.length}`, "종목");
+        ctaTitle = `${t.type}루틴 이어서 하기`;
+        ctaSub = "코치 대화창으로 바로 돌아가기";
+        ctaAction = () => switchView("coach");
+      }
+    } else if (t) {
+      const min = (t.cardio || []).reduce((a, c) => a + (c.minutes || 0), 0);
+      title = t.type === "유산소" ? "유산소 기록됨" : (t.typeNote || "오늘 기록");
+      sub = min ? `유산소 ${min}분 완료 · 다음 웨이트 ${nt}루틴` : `다음 웨이트 ${nt}루틴`;
+      ringEl = G.ring(Math.min(1, min / 30), min ? `${min}` : "✓", min ? "분" : "기록");
+      ctaTitle = "코치와 대화 이어가기";
+      ctaSub = "컨디션·일정 조정하기";
+      ctaAction = () => switchView("coach");
+    }
+
+    const sc = G.muscleScores(S.sessions, S.today);
+    const pull = sc.rearDelt + sc.lats + sc.midBack;
+    const push = sc.chest + sc.frontDelt;
+    const ratio = push ? (pull / push).toFixed(1) : null;
+    const cautions = getCautions();
+    const parts = cautionParts(cautions);
+    const cautionShort = parts.length
+      ? parts.slice(0, 3).join(" · ")
+      : (cautions.length ? cautions[0].slice(0, 22) : "등록된 주의 부위 없음");
+    const cautionCount = parts.length || cautions.length || 0;
+
+    const weekStrip = el("div", { class: "wk-row" }, wk.days.map(({ d, type }) => {
+      const meta = type ? G.TYPE[type] : null;
+      return el("div", { class: `wk-day${d === S.today ? " today" : ""}` },
+        el("span", { class: "wk-wd" }, G.wd(d)),
+        el("span", { class: `wk-dot ${meta ? meta.cls : ""}` }, meta ? meta.short : Number(d.slice(8))));
+    }));
+
+    $("#homeRoot").replaceChildren(
+      // 다크 주간 퍼포먼스 패스
+      el("section", { class: "hero-pass" },
+        el("div", { class: "hp-top" },
+          el("div", {},
+            el("div", { class: "hp-kicker" }, kicker),
+            el("div", { class: "hp-title" }, title),
+            el("div", { class: "hp-sub" }, sub)),
+          ringEl),
+        el("div", { class: "hp-stats" },
+          el("div", { class: "hp-stat" }, el("b", {}, `${(monthVolume() / 1000).toFixed(1)}t`), el("span", {}, "이번 달 운동량")),
+          el("div", { class: "hp-stat" }, el("b", {}, `${monthRecordsCount()}개`), el("span", {}, "이번 달 신기록")),
+          el("div", { class: "hp-stat" }, el("b", {}, `${wk.cardio}/2`), el("span", {}, "이번 주 유산소")))),
+
+      // 1차 CTA + 보조 2버튼
+      el("div", { class: "home-cta-wrap" },
+        el("button", { class: "home-cta", type: "button", onclick: ctaAction },
+          el("div", {}, el("b", {}, ctaTitle), el("span", {}, ctaSub)),
+          el("em", {}, "시작 →")),
+        el("div", { class: "home-sub-acts" },
+          el("button", { class: "sub-act-btn", type: "button", onclick: () => askCoach("오늘은 유산소만 할게", { sendNow: true }) }, "유산소만 하기"),
+          el("button", { class: "sub-act-btn", type: "button", onclick: () => switchView("coach") }, "코치와 대화하기"))),
+
+      // 슬림 1줄 로드맵 배너 (성장 > 목표·로드맵 연결)
+      rm ? el("button", {
+        class: "rm-banner",
+        type: "button",
+        onclick: () => { G.openGrowth("roadmap"); switchView("growth"); },
+      },
+        el("div", { class: "rm-banner-main" },
+          el("div", { class: "rm-banner-top" },
+            el("b", {}, `2/5단계 로드맵 · ${rm.s2Pct}%`),
+            el("span", {}, `~${rm.s2MonthLabel} (D-${rm.dLeft})`)),
+          el("div", { class: "bar-track" }, el("div", { class: "bar-fill", style: `width:${rm.s2Pct}%` }))),
+        el("span", { class: "rm-banner-go" }, "보기 ›")) : null,
+
+      // 이번 주 출석 스트립
+      el("section", { class: "card" },
+        el("div", { class: "card-head" },
+          el("h2", {}, "이번 주 출석"),
+          el("button", { class: "card-link", type: "button", onclick: () => switchView("calendar") }, "달력 ›")),
+        weekStrip),
+
+      // 하단 2열 퀵 타일
+      el("div", { class: "home-two" },
+        el("button", {
+          class: "mini-tile good",
+          type: "button",
+          onclick: () => { G.openGrowth("muscle"); switchView("growth"); },
+        },
+          el("span", {}, "당기기 : 밀기"),
+          el("b", {}, ratio ? `${ratio} : 1` : "-"),
+          el("small", {}, ratio && Number(ratio) >= 1.2 ? "자세 목표 적정 ✓" : "근육 지도 보기 ›")),
+        el("button", {
+          class: "mini-tile warn",
+          type: "button",
+          onclick: () => switchView("routine"),
+        },
+          el("span", {}, "주의 부위 가드"),
+          el("b", {}, `${cautionCount}곳 관리`),
+          el("small", {}, cautionShort))),
+    );
+  }
+
+  // ---------- 2. 코치 (상시 통합 대화창 + 3상태 다크 HUD) ----------
+  function formatClock(sec) {
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${m}:${String(s).padStart(2, "0")}`;
+  }
+
+  function startRestTimer(seconds) {
+    stopRestTimer();
+    restLeft = seconds || PREFS.restSec;
+    updateRestClock();
+    restTimer = setInterval(() => {
+      restLeft--;
+      if (restLeft <= 0) {
+        stopRestTimer();
+        navigator.vibrate?.([120, 80, 120]);
+      }
+      updateRestClock();
+    }, 1000);
+  }
+
+  function stopRestTimer() {
+    if (restTimer) { clearInterval(restTimer); restTimer = null; }
+    restLeft = 0;
+  }
+
+  function updateRestClock() {
+    const elClock = $("#restClock");
+    if (!elClock) return;
+    elClock.textContent = restLeft > 0 ? `휴식 ${formatClock(restLeft)}` : `휴식 ${PREFS.restSec}초`;
+  }
+
+  function renderCoachHud() {
+    const hud = $("#coachHud");
+    const t = S.todaySession;
+    const weightNow = t && G.isWeight(t);
+
+    // 상태 1: 운동 시작 전
+    if (!t) {
+      const nt = S.nextType;
+      hud.replaceChildren(
+        el("div", { class: "hud-row" },
+          el("div", { class: "hud-left" },
+            el("span", { class: "hud-dot" }),
+            el("b", {}, "운동 시작 전"),
+            el("span", {}, `오늘은 ${nt}루틴 차례 · 일정 변경도 먼저 말해 주세요`)),
+          el("button", {
+            class: "hud-start-btn",
+            type: "button",
+            onclick: () => send(`${nt}루틴 시작할게`),
+          }, `${nt}루틴 시작`)));
+      return;
+    }
+
+    // 상태 3: 완료됨 또는 유산소 세션
+    if (t.finished || !weightNow) {
+      const isCardio = t.type === "유산소";
+      const min = (t.cardio || []).reduce((a, c) => a + (c.minutes || 0), 0);
+      const summaryTxt = weightNow
+        ? `${G.setCount(t)}세트 · ${G.num(G.volume(t))}kg 완료`
+        : isCardio ? (min ? `유산소 ${min}분 기록됨` : "유산소 세션 진행 중") : (t.typeNote || "오늘 기록됨");
+      hud.replaceChildren(
+        el("div", { class: "hud-row" },
+          el("div", { class: "hud-left" },
+            el("span", { class: "hud-dot done" }),
+            el("b", {}, weightNow ? `${t.type}루틴 완료` : (isCardio ? "유산소" : "오늘 기록")),
+            el("span", {}, summaryTxt)),
+          el("div", { class: "hud-btns" },
+            weightNow ? el("button", { class: "hud-list-btn", type: "button", onclick: openRoutineDrawer }, "운동 목록") : null,
+            !weightNow ? el("button", { class: "hud-start-btn", type: "button", onclick: () => send(`${S.nextType}루틴 시작할게`) }, `${S.nextType} 시작`) : null)));
+      return;
+    }
+
+    // 상태 2: 웨이트 운동 중 (다크 컨트롤 덱)
+    const plan = S.routines[t.type] || [];
+    const doneCnt = plan.filter((r) => (t.exercises.find((e) => e.id === r.id)?.sets.length || 0) >= r.sets).length;
+    const r = getActiveExercise();
+    const exRec = r ? t.exercises.find((e) => e.id === r.id) : null;
+    const doneSets = exRec?.sets?.length || 0;
+
+    const bars = el("div", { class: "hud-bars", "aria-hidden": "true" }, plan.map((item) => {
+      const n = t.exercises.find((e) => e.id === item.id)?.sets.length || 0;
+      const cls = n >= item.sets ? "done" : (r && item.id === r.id ? "now" : "");
+      return el("i", { class: cls });
+    }));
+
+    const setChips = [];
+    if (r) {
+      const total = Math.max(r.sets, doneSets);
+      for (let i = 0; i < total; i++) {
+        const sObj = exRec?.sets?.[i];
+        const cls = sObj ? "done" : (i === doneSets ? "now" : "");
+        const txt = sObj ? `${i + 1}세트 ${G.setsText([sObj])}` : `${i + 1}세트`;
+        setChips.push(el("span", { class: cls }, txt));
+      }
+    }
+
+    hud.replaceChildren(
+      el("div", { class: "hud-row" },
+        el("div", { class: "hud-left" },
+          el("span", { class: "hud-dot active" }),
+          el("b", {}, `${t.type}루틴 진행 중`),
+          el("span", {}, `${G.setCount(t)}세트 · ${G.num(G.volume(t))}kg`)),
+        el("div", { class: "hud-btns" },
+          el("button", { class: "hud-list-btn", type: "button", onclick: openRoutineDrawer }, `운동 목록 (${doneCnt}/${plan.length})`),
+          el("button", { class: "hud-ghost-btn", type: "button", onclick: () => send("끝!") }, "마무리"))),
+      bars,
+      r ? el("div", { class: "hud-card" },
+        el("button", { class: "hud-ex-btn", type: "button", onclick: () => openSheet(r) },
+          el("div", { class: "hud-ex-title" },
+            el("b", {}, r.ko),
+            el("small", {}, `${r.kg}kg × ${r.reps} · 자세 ⓘ`)),
+          el("div", { class: "hud-sets" }, setChips)),
+        el("div", { class: "hud-ex-right" },
+          el("button", {
+            class: "rest-pill",
+            id: "restClock",
+            type: "button",
+            onclick: () => {
+              if (restLeft > 0) { stopRestTimer(); updateRestClock(); }
+              else startRestTimer(PREFS.restSec);
+            },
+          }, restLeft > 0 ? `휴식 ${formatClock(restLeft)}` : `휴식 ${PREFS.restSec}초`),
+          el("button", {
+            class: "hud-swap-btn",
+            type: "button",
+            onclick: () => send(`${r.ko} 사람 있어`),
+          }, "사람 있어 ↻"))) : null,
+    );
+  }
+
+  // ---------- 세트 첨부 트레이 (전송 버튼 1개) ----------
+  function stepWeight(r, dir) {
+    if (r?.steps?.length) {
+      const idx = r.steps.findIndex((v) => v >= tray.kg);
+      if (dir > 0) {
+        const nextIdx = idx === -1 ? r.steps.length - 1 : (r.steps[idx] === tray.kg ? Math.min(r.steps.length - 1, idx + 1) : idx);
+        tray.kg = r.steps[nextIdx];
+      } else {
+        const prevIdx = idx <= 0 ? 0 : idx - 1;
+        tray.kg = r.steps[prevIdx];
+      }
+      return;
+    }
+    const delta = tray.kg >= 20 ? 5 : 2.5;
+    tray.kg = Math.max(0, Math.round((tray.kg + dir * delta) * 10) / 10);
+  }
+
+  function renderSetTray() {
+    const box = $("#setTray");
+    const t = S?.todaySession;
+    const inSession = t && G.isWeight(t) && !t.finished;
+    const r = getActiveExercise();
+
+    if (!inSession || !r || !tray.open) {
+      box.hidden = true;
+      box.replaceChildren();
+      $("#input").placeholder = "질문이나 몸 상태 입력…";
+      return;
+    }
+
+    syncActiveExercise();
+    const doneSets = t.exercises.find((e) => e.id === r.id)?.sets.length || 0;
+    const nextSet = doneSets + 1;
+    $("#input").placeholder = "메모 추가(선택) 후 ▶ 전송 시 세트와 함께 기록";
+
+    box.hidden = false;
+    box.replaceChildren(
+      el("div", { class: "st-head" },
+        el("b", {}, `${r.ko} · ${nextSet}세트 첨부됨`),
+        el("button", { class: "st-close", type: "button", "aria-label": "세트 첨부 닫기", onclick: () => { tray.open = false; renderSetTray(); renderQuick(); } }, "×")),
+      el("div", { class: "st-steppers" },
+        el("div", { class: "stepper" },
+          el("button", { type: "button", onclick: () => { stepWeight(r, -1); renderSetTray(); renderQuick(); } }, "−"),
+          el("b", {}, `${tray.kg}kg`),
+          el("button", { type: "button", onclick: () => { stepWeight(r, 1); renderSetTray(); renderQuick(); } }, "+")),
+        el("span", { class: "st-x" }, "×"),
+        el("div", { class: "stepper" },
+          el("button", { type: "button", onclick: () => { tray.reps = Math.max(1, tray.reps - 1); renderSetTray(); renderQuick(); } }, "−"),
+          el("b", {}, `${tray.reps}회`),
+          el("button", { type: "button", onclick: () => { tray.reps = Math.min(50, tray.reps + 1); renderSetTray(); renderQuick(); } }, "+"))),
+      el("div", { class: "st-feels" },
+        ["여유", "적당", "빡셈", "불편함"].map((f) =>
+          el("button", {
+            type: "button",
+            class: `${f === "불편함" ? "warn " : ""}${tray.feel === f ? "on" : ""}`,
+            onclick: () => { tray.feel = f; renderSetTray(); },
+          }, f))),
+    );
+  }
+
+  function renderQuick() {
+    const qBox = $("#quick");
+    const t = S?.todaySession;
+    const inSession = t && G.isWeight(t) && !t.finished;
+    const r = getActiveExercise();
+
+    if (inSession && r) {
+      const doneSets = t.exercises.find((e) => e.id === r.id)?.sets.length || 0;
+      const nextSet = doneSets + 1;
+      qBox.replaceChildren(
+        el("button", {
+          type: "button",
+          class: tray.open ? "accent-chip" : "primary-chip",
+          onclick: () => {
+            tray.open = !tray.open;
+            renderSetTray();
+            renderQuick();
+          },
+        }, tray.open ? `✓ ${nextSet}세트 첨부 중` : `+ ${nextSet}세트 · ${tray.kg}kg×${tray.reps}`),
+        el("button", { type: "button", onclick: () => send("다음 종목 뭐 할까?") }, "다음 종목"),
+        el("button", { type: "button", onclick: () => send("어깨가 조금 불편해") }, "어깨 불편"),
+        el("button", { type: "button", onclick: () => send("끝!") }, "끝!"),
+      );
+      return;
+    }
+
+    const items = t
+      ? ["오늘 요약해 줘", "내일은 뭐 해?", "체중·인바디 기록할게"]
+      : [`${S.nextType}루틴 시작할게`, "퇴근길 걷기로 유산소 대체할게", "오늘 컨디션 체크해 줘"];
+    qBox.replaceChildren(...items.map((txt, idx) =>
+      el("button", {
+        type: "button",
+        class: idx === 0 && !t ? "primary-chip" : "",
+        onclick: () => send(txt),
+      }, txt)));
+  }
+
+  // ---------- 채팅 렌더링 ----------
+  function renderChat() {
+    const box = $("#chat");
+    box.replaceChildren();
+    if (!S.display.length) {
+      box.append(el("div", { class: "empty-chat" },
+        el("b", {}, "코치 대화창은 언제나 열려 있어요"),
+        "운동을 시작하기 전에도 컨디션, 일정 변경(\"퇴근길 걷기로 유산소 대체할게\"), 기구 질문이나 목표 상담을 편하게 남길 수 있어요.",
+        el("br"),
+        "웨이트를 시작하면 하단 ", el("b", { style: "display:inline;font-size:inherit" }, "+ 세트"), " 버튼으로 무게·횟수·체감을 한 번에 보낼 수 있어요."));
+    } else {
+      for (const m of S.display) {
+        addMsg(m.role, m.text + (m.image ? (m.text ? "\n[사진]" : "[사진]") : ""), m.t, false, m.model);
+      }
+    }
+    scrollFeed();
+  }
+
+  function scrollFeed() {
+    const f = $("#feed");
+    if (f) f.scrollTop = f.scrollHeight;
+  }
+
+  function inferBadge(text) {
+    if (/주의|통증|불편|걸림|아프|어깨|무릎|허리/.test(text) && /줄이|낮추|조심|피하|멈추|보호/.test(text)) {
+      return { cls: "warn", label: "안전 주의" };
+    }
+    if (/기록했|저장했|완료|수고|잘하셨|좋아요|안착/.test(text)) {
+      return { cls: "good", label: "기록 · 코칭" };
+    }
+    return { cls: "", label: "코치 안내" };
+  }
+
+  function addMsg(role, text, t, scroll = true, model = "") {
+    const box = $("#chat");
+    box.querySelector(".empty-chat")?.remove();
+    const time = t ? new Date(t).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false }) : "";
+    const n = el("div", { class: `msg ${role}` });
+
+    if (role === "coach") {
+      const badge = inferBadge(text);
+      const tag = model ? (model === "opus" ? "Opus" : "Sonnet") : "";
+      n.append(el("div", { class: "coach-meta" },
+        el("span", { class: `coach-badge ${badge.cls}` }, badge.label),
+        tag ? el("span", { class: "coach-tag" }, tag) : null));
+
+      const lines = String(text || "").split("\n");
+      const firstLine = lines[0]?.trim() || "";
+      const restText = lines.slice(1).join("\n").trim();
+      if (restText && firstLine.length <= 72) {
+        const lead = el("div", { class: "coach-lead" });
+        G.fillText(lead, firstLine, true);
+        const body = el("div", { class: "coach-body" });
+        G.fillText(body, restText, true);
+        n.append(lead, body);
+      } else {
+        const body = el("div", { class: "coach-body" });
+        G.fillText(body, text, true);
+        n.append(body);
+      }
+    } else {
+      G.fillText(n, text, false);
+    }
+
+    if (time) n.append(el("span", { class: "when" }, time));
+    box.append(n);
+    if (scroll) scrollFeed();
+    return n;
+  }
+
+  async function send(rawText, opts = {}) {
+    if (busy) return;
+    const image = pendingImage;
+    const userNote = String(rawText || "").trim();
+
+    let text = userNote;
+    let sentSet = false;
+    if (!opts.skipTray && tray.open) {
+      const r = getActiveExercise();
+      const t = S?.todaySession;
+      if (r && t && G.isWeight(t) && !t.finished) {
+        const doneSets = t.exercises.find((e) => e.id === r.id)?.sets.length || 0;
+        const setStr = `${r.ko} ${doneSets + 1}세트 ${tray.kg}kg ${tray.reps}회 (${tray.feel})`;
+        text = userNote ? `${setStr} · ${userNote}` : setStr;
+        sentSet = true;
+      }
+    }
+
+    if (!text && !image) return;
+    busy = true;
+    $("#sendBtn").disabled = true;
+    if (currentView !== "coach") switchView("coach");
+
+    if (sentSet) {
+      tray.open = false;
+      renderSetTray();
+      renderQuick();
+    }
+
+    addMsg("user", text + (image ? (text ? "\n[사진]" : "[사진]") : ""), new Date().toISOString());
+    $("#input").value = "";
+    autoGrow();
+    clearPhoto();
+
+    const wait = el("div", { class: "msg coach wait" },
+      el("span", { class: "dots", "aria-label": "답을 쓰는 중" }, el("i"), el("i"), el("i")));
+    $("#chat").append(wait);
+    scrollFeed();
+
+    try {
+      const out = await api("/api/chat", { method: "POST", body: JSON.stringify({ text, image }) });
+      wait.remove();
+      addMsg("coach", out.reply, new Date().toISOString(), true, out.model);
+      const fresh = await api("/api/state");
+      S = fresh;
+      if (["A", "B"].includes(S.todaySession?.type)) routineTabType = S.todaySession.type;
+      syncActiveExercise();
+      if (sentSet) startRestTimer(PREFS.restSec);
+      render();
+    } catch (err) {
+      wait.remove();
+      addMsg("err", err.message);
+    } finally {
+      busy = false;
+      $("#sendBtn").disabled = false;
+    }
+  }
+
+  function askCoach(promptText, opts = { sendNow: false }) {
+    switchView("coach");
+    if (opts.sendNow) {
+      send(promptText, { skipTray: true });
+    } else {
+      const inp = $("#input");
+      inp.value = promptText;
+      autoGrow();
+      inp.focus();
+    }
+  }
+  G.askCoach = askCoach;
+
+  $("#composer").addEventListener("submit", (e) => {
     e.preventDefault();
     send($("#input").value);
+  });
+  $("#input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && matchMedia("(pointer: fine)").matches) {
+      e.preventDefault();
+      send($("#input").value);
+    }
+  });
+  function autoGrow() {
+    const t = $("#input");
+    t.style.height = "auto";
+    t.style.height = Math.min(t.scrollHeight, 110) + "px";
   }
-});
-function autoGrow() {
-  const t = $("#input");
-  t.style.height = "auto";
-  t.style.height = Math.min(t.scrollHeight, 120) + "px";
-}
-$("#input").addEventListener("input", autoGrow);
+  $("#input").addEventListener("input", autoGrow);
 
-// ---------- 사진: 긴 변 1024px JPEG 로 줄여 보낸다 ----------
-$("#photoInput").addEventListener("change", async (e) => {
-  const f = e.target.files[0];
-  e.target.value = "";
-  if (!f) return;
-  const img = await createImageBitmap(f);
-  const scale = Math.min(1, 1024 / Math.max(img.width, img.height));
-  const c = document.createElement("canvas");
-  c.width = Math.round(img.width * scale);
-  c.height = Math.round(img.height * scale);
-  c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
-  const url = c.toDataURL("image/jpeg", 0.82);
-  pendingImage = { media_type: "image/jpeg", data: url.split(",")[1] };
-  $("#photoThumb").src = url;
-  $("#photoChip").hidden = false;
-});
-function clearPhoto() {
-  pendingImage = null;
-  $("#photoChip").hidden = true;
-}
-$("#photoClear").addEventListener("click", clearPhoto);
+  // 키보드 열릴 때(모바일) 대화 공간 최대화
+  const touch = matchMedia("(pointer: coarse)").matches;
+  $("#input").addEventListener("focus", () => {
+    if (!touch) return;
+    document.body.classList.add("kbd");
+    setTimeout(scrollFeed, 240);
+  });
+  $("#input").addEventListener("blur", () => setTimeout(() => {
+    if (document.activeElement !== $("#input")) document.body.classList.remove("kbd");
+  }, 120));
 
-// ---------- 마이크: 브라우저 음성 인식(한국어). 말이 끝나면 바로 보낸다 ----------
-const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-let rec = null;
-let cancelled = false;
-if (SR) $("#micBtn").hidden = false;
+  // ---------- 오늘 운동 목록 드로어 ----------
+  function openRoutineDrawer() {
+    const t = S?.todaySession;
+    const type = t && G.isWeight(t) ? t.type : S.nextType;
+    const plan = S.routines[type] || [];
+    const doneCnt = plan.filter((r) => (t?.exercises.find((e) => e.id === r.id)?.sets.length || 0) >= r.sets).length;
 
-function stopListeningUI() {
-  $("#micBtn").classList.remove("on");
-  $("#micBtn").setAttribute("aria-pressed", "false");
-  $("#listening").hidden = true;
-}
-$("#micBtn").addEventListener("click", () => {
-  if (rec) { rec.stop(); return; }
-  if (busy) return;
-  cancelled = false;
-  rec = new SR();
-  rec.lang = "ko-KR";
-  rec.interimResults = true;
-  rec.continuous = false;
-  rec.maxAlternatives = 1;
-  const before = $("#input").value.trim();
-  rec.onresult = (e) => {
-    let fin = "", interim = "";
-    for (const r of e.results) (r.isFinal ? (fin += r[0].transcript) : (interim += r[0].transcript));
-    const said = (fin + interim).trim();
-    $("#input").value = [before, said].filter(Boolean).join(" ");
-    $("#listenText").textContent = said || "듣고 있어요…";
-    autoGrow();
-  };
-  rec.onerror = (e) => {
-    cancelled = true;
-    const msg = e.error === "not-allowed" || e.error === "service-not-allowed"
-      ? "마이크 권한이 꺼져 있어요. 브라우저 설정에서 이 사이트의 마이크를 허용해 주세요."
-      : e.error === "no-speech" ? null : `음성 인식 오류: ${e.error}`;
-    if (msg) addMsg("err", msg);
-  };
-  rec.onend = () => {
-    rec = null;
-    stopListeningUI();
-    const text = $("#input").value.trim();
-    if (!cancelled && text) send(text);
-  };
-  $("#micBtn").classList.add("on");
-  $("#micBtn").setAttribute("aria-pressed", "true");
-  $("#listenText").textContent = "듣고 있어요…";
-  $("#listening").hidden = false;
-  navigator.vibrate?.(12);
-  rec.start();
-});
-$("#listening").addEventListener("click", () => { if (rec) { cancelled = true; rec.abort(); $("#input").value = ""; } });
-
-// ---------- 루틴 탭 ----------
-function renderRoutineTab() {
-  for (const key of ["A", "B"]) {
-    $(`#routine${key}`).replaceChildren(
-      el("h2", {}, el("span", { class: `pill ${G.TYPE[key].cls}` }, G.TYPE[key].label)),
-      el("ol", { class: "routine-list" }, S.routines[key].map((r) =>
-        el("li", {}, el("span", {}, r.ko), el("b", {}, `${r.kg}kg × ${r.reps} × ${r.sets}`), r.note ? el("small", {}, r.note) : null))));
+    $("#drawerBody").replaceChildren(
+      el("div", { class: "dr-head" },
+        el("h2", {}, `${type}루틴 운동 목록 (${doneCnt}/${plan.length})`),
+        el("p", {}, "종목을 누르면 현재 운동으로 바로 전환되고, 우측 ⓘ로 자세를 볼 수 있어요.")),
+      el("div", {}, plan.map((r, idx) => {
+        const n = t?.exercises.find((e) => e.id === r.id)?.sets.length || 0;
+        const isDone = n >= r.sets;
+        const isNow = activeExId === r.id && !isDone;
+        return el("div", { class: `dr-item${isDone ? " done" : isNow ? " now" : ""}` },
+          el("button", {
+            type: "button",
+            style: "border:0;background:none;padding:0;display:flex;align-items:center;gap:9px;flex:1;min-width:0;text-align:left",
+            onclick: () => {
+              $("#routineDrawer").close();
+              syncActiveExercise(r.id);
+              renderCoachHud();
+              renderSetTray();
+              renderQuick();
+              send(`${r.ko} 할게`, { skipTray: true });
+            },
+          },
+            el("span", { class: "dr-badge" }, isDone ? "✓" : idx + 1),
+            el("div", { style: "min-width:0" },
+              el("div", { class: "dr-name" }, r.ko),
+              el("div", { class: "dr-sub" }, `${r.kg}kg × ${r.reps}회 × ${r.sets}세트`))),
+          el("div", { style: "display:flex;align-items:center;gap:8px;flex:none" },
+            el("span", { class: "dr-prog" }, `${n}/${r.sets}`),
+            el("button", {
+              type: "button",
+              class: "icon-circle",
+              style: "width:28px;height:28px;font-size:0.75rem;font-weight:800",
+              "aria-label": `${r.ko} 자세 보기`,
+              onclick: () => { $("#routineDrawer").close(); openSheet(r); },
+            }, "ⓘ")));
+      })),
+    );
+    $("#routineDrawer").showModal();
   }
-  $("#bodyLog").replaceChildren(...[...S.bodyLog].reverse().slice(0, 15).map((b) => el("li", {}, el("span", { class: "date" }, G.md(b.date)), `${b.part}: ${b.what}`)));
-  $("#changeLog").replaceChildren(...[...S.changes].reverse().slice(0, 12).map((c) => el("li", {}, el("span", { class: "date" }, G.md(c.date)), c.change)));
-}
 
-// ---------- 탭 ----------
-function switchView(v) {
-  currentView = v;
-  document.querySelectorAll("#tabs button").forEach((x) => x.classList.toggle("on", x.dataset.view === v));
-  for (const k of ["today", "calendar", "growth", "routine"]) $(`#view-${k}`).hidden = k !== v;
-  if (v === "calendar") G.renderCalendar(S, $("#calRoot"));
-  if (v === "growth") G.renderGrowth(S, $("#growthRoot"));
-}
-$("#tabs").addEventListener("click", (e) => {
-  const b = e.target.closest("button");
-  if (b && S) switchView(b.dataset.view);
-});
-addEventListener("resize", () => { if (currentView === "growth") G.redrawGrowthLine(S); });
+  // ---------- 종목 상세 바텀시트 (2컷 모션 + 템포 바 + 유튜브 영상) ----------
+  function stopMotionLoop() {
+    if (motionTimer) { clearTimeout(motionTimer); motionTimer = null; }
+  }
+  $("#sheet").addEventListener("close", stopMotionLoop);
 
-// 배포판에서는 머리의 이름을 누르면 관리자 대시보드로 돌아간다
-if (IS_REMOTE) {
-  const brand = $(".brand");
-  brand.replaceWith(el("a", { class: "brand", href: "/admin/dashboard/new_dashboard.html", title: "관리자 대시보드로" }, ...brand.childNodes));
-}
+  function renderMotionBox(r) {
+    stopMotionLoop();
+    const box = $("#sheetMotion");
+    const tempo = r.tempo || { go: 1, hold: 1, back: 2.5, label: "밀기/당기기 1초 · 정지 1초 · 천천히 복귀 2.5초" };
+    const hasMotion = Array.isArray(r.motion) && r.motion.length >= 2;
 
-// ---------- 시작 ----------
-async function start() {
-  if (IS_REMOTE && !tokenAlive()) return goLogin();
-  await load();
-  // 주소 끝 #calendar, #growth, #routine 으로 그 탭을 바로 연다
-  const [v, sub] = location.hash.slice(1).split(":");
-  if (v === "growth" && sub) G.openGrowth(sub);
-  if (["calendar", "growth", "routine"].includes(v)) switchView(v);
-}
-start().catch((err) => addMsg("err", `불러오지 못했습니다: ${err.message}`));
+    const phasePill = el("span", { class: "motion-phase-pill" }, "준비 · 호흡");
+
+    if (hasMotion) {
+      const imgs = r.motion.map((src, idx) => el("img", {
+        src,
+        alt: `${r.ko} 동작 ${idx + 1}`,
+        style: `opacity:${idx === 0 ? 1 : 0}`,
+      }));
+      box.replaceChildren(
+        el("div", { class: "motion-stage" }, ...imgs, phasePill),
+        el("div", { class: "tempo-caption" }, tempo.label));
+
+      const showFrame = (fi) => imgs.forEach((im, idx) => { im.style.opacity = idx === fi ? "1" : "0"; });
+      // 깜빡임 없는 즉각 전환 + 자연스러운 왕복 리듬 (준비 → 중간 → 수축 유지 → 천천히 중간 → 복귀)
+      const seq = imgs.length >= 3
+        ? [
+            { f: 0, ms: 480, label: "준비 자세" },
+            { f: 1, ms: 260, label: "1. 힘 있게 동작" },
+            { f: 2, ms: 950, label: "2. 끝지점 수축" },
+            { f: 1, ms: 580, label: "3. 천천히 버티며 복귀" },
+          ]
+        : [
+            { f: 0, ms: 650, label: "준비 자세" },
+            { f: 1, ms: 1100, label: "수축 유지" },
+          ];
+      let stepIdx = 0;
+      const runStep = () => {
+        const cur = seq[stepIdx % seq.length];
+        showFrame(cur.f);
+        phasePill.textContent = cur.label;
+        stepIdx++;
+        motionTimer = setTimeout(runStep, cur.ms);
+      };
+      runStep();
+    } else {
+      box.replaceChildren(
+        el("div", { class: "motion-fallback" },
+          el("b", {}, "권장 템포"),
+          el("span", {}, tempo.label)));
+    }
+  }
+
+  function openSheet(r) {
+    $("#sheetPart").textContent = r.part || "";
+    $("#sheetTitle").textContent = r.ko;
+    $("#sheetJa").textContent = r.ja || "";
+    renderMotionBox(r);
+
+    // 주의 부위 가드
+    const guard = $("#sheetGuard");
+    const warnHint = /어깨|팔꿈치|무릎|허리|주의|살짝|낮|걸림/.test(r.note || "")
+      ? r.note
+      : (r.id === "chestpress" || r.id === "pecfly" || r.id === "shoulderpress"
+        ? "주의 부위 가드: 어깨 앞쪽 걸림 방지를 위해 어깨를 내리고 과도하게 뒤로 젖히지 마세요."
+        : "");
+    if (warnHint) {
+      guard.textContent = warnHint;
+      guard.hidden = false;
+    } else {
+      guard.hidden = true;
+    }
+
+    $("#sheetCues").replaceChildren(...(r.cues || []).map((c) => el("li", {}, c)));
+    const pts = G.series(S.sessions, r.id);
+    const best = pts.length ? pts.reduce((a, b) => (b.kg > a.kg ? b : a)) : null;
+    $("#sheetStats").replaceChildren(
+      el("div", {}, el("span", {}, "목표"), el("b", {}, `${r.kg}kg`), el("small", {}, `${r.reps}회 × ${r.sets}세트`)),
+      el("div", {}, el("span", {}, "지난번"), el("b", {}, r.last ? `${Math.max(...r.last.sets.map((s) => s.kg || 0))}kg` : "-"), el("small", {}, r.last ? G.md(r.last.date) : "")),
+      el("div", {}, el("span", {}, "최고"), el("b", {}, best ? `${best.kg}kg` : "-"), el("small", {}, best ? `${best.reps ?? "?"}회 · ${G.md(best.date)}` : "")),
+    );
+    const extra = [];
+    if (r.steps) extra.push(`이 헬스장 무게 칸: ${r.steps.join(" / ")}kg`);
+    if (r.note && r.note !== warnHint) extra.push(r.note);
+    if (extra.length) $("#sheetStats").append(el("p", { class: "sheet-note" }, extra.join(" · ")));
+
+    const yt = $("#sheetYt");
+    yt.href = `https://www.youtube.com/results?search_query=${encodeURIComponent(`${r.ko} 머신 자세`)}`;
+    $("#sheetGo").onclick = () => {
+      $("#sheet").close();
+      syncActiveExercise(r.id);
+      send(`${r.ko} 할게`, { skipTray: true });
+    };
+    $("#sheet").showModal();
+  }
+
+  // ---------- 5. 루틴 & 몸 관리 탭 ----------
+  function renderRoutineTab() {
+    const cautions = getCautions();
+    const plan = S.routines[routineTabType] || [];
+    const hasWarn = (r) => /어깨|팔꿈치|무릎|허리|주의/.test(r.note || "") || ["chestpress", "pecfly", "shoulderpress", "legpress", "abs"].includes(r.id);
+
+    $("#routineRoot").replaceChildren(
+      el("section", { class: "card guard-card" },
+        el("div", { class: "guard-title" }, "주의 부위 가드 (항상 코치에 반영됨)"),
+        cautions.length
+          ? el("ul", { class: "plain-list", style: "margin-top:0" }, cautions.map((c) => el("li", {}, c)))
+          : el("p", { class: "guard-body" }, "등록된 주의 부위가 없어요. 불편한 곳이 생기면 코치에게 말해 주세요.")),
+
+      el("section", { class: "card" },
+        el("div", { class: "card-head" },
+          el("h2", {}, "내 루틴 목록"),
+          el("div", { class: "seg2" },
+            ["A", "B"].map((k) => el("button", {
+              type: "button",
+              class: routineTabType === k ? "on" : "",
+              onclick: () => { routineTabType = k; renderRoutineTab(); },
+            }, `${k}루틴`)))),
+        el("p", { class: "fine", style: "margin:0 0 6px" }, "종목을 누르면 동작 모션·템포 가이드와 자세 포인트를 볼 수 있어요."),
+        el("div", { class: "rt-list" }, plan.map((r, i) =>
+          el("button", { class: "rt-row", type: "button", onclick: () => openSheet(r) },
+            el("div", { class: "rt-l" },
+              el("span", { class: "rt-num" }, i + 1),
+              el("div", { style: "min-width:0" },
+                el("div", { class: "rt-name" },
+                  r.ko,
+                  hasWarn(r) ? el("span", { class: "warn-dot", title: "주의 부위 가드 적용" }) : null,
+                  r.motion ? el("span", { class: "tag-chip accent", style: "font-size:0.6rem;padding:1px 5px" }, "모션") : null),
+                el("div", { class: "rt-sub" }, r.ja || r.part || ""))),
+            el("span", { class: "rt-tgt" }, `${r.kg}kg × ${r.reps} × ${r.sets}`))))),
+
+      el("section", { class: "card" },
+        el("h2", {}, "몸 상태 기록"),
+        S.bodyLog?.length
+          ? el("ul", { class: "plain-list" }, [...S.bodyLog].reverse().slice(0, 12).map((b) =>
+              el("li", {}, el("span", { class: "date" }, G.md(b.date)), `${b.part}: ${b.what}`)))
+          : el("p", { class: "muted" }, "기록된 몸 상태 메모가 없어요.")),
+
+      el("section", { class: "card" },
+        el("h2", {}, "루틴이 바뀐 기록"),
+        S.changes?.length
+          ? el("ul", { class: "plain-list" }, [...S.changes].reverse().slice(0, 10).map((c) =>
+              el("li", {}, el("span", { class: "date" }, G.md(c.date)), c.change)))
+          : el("p", { class: "muted" }, "아직 루틴 변경 기록이 없어요.")),
+    );
+  }
+
+  // ---------- 설정 모달 ----------
+  function openSettings() {
+    const draw = () => {
+      $("#settingsBody").replaceChildren(
+        el("h2", {}, "앱 설정"),
+        el("p", { class: "fine", style: "margin-top:2px" }, "헬스장 환경에 맞게 화면 테마와 타이머를 조정하세요."),
+
+        el("div", { class: "set-sec" },
+          el("label", {}, "화면 테마"),
+          el("div", { class: "set-opts two" },
+            [["light", "차분한 스톤 (기본)"], ["dark", "무광 다크"]].map(([v, lbl]) =>
+              el("button", {
+                type: "button",
+                class: PREFS.theme === v ? "on" : "",
+                onclick: () => {
+                  PREFS.theme = v;
+                  localStorage.setItem("gym_theme", v);
+                  applyPrefs();
+                  if (currentView === "growth") G.renderGrowth(S, $("#growthRoot"));
+                  draw();
+                },
+              }, lbl)))),
+
+        el("div", { class: "set-sec" },
+          el("label", {}, "세트 간 기본 휴식 타이머"),
+          el("div", { class: "set-opts" },
+            [60, 90, 120].map((sec) =>
+              el("button", {
+                type: "button",
+                class: PREFS.restSec === sec ? "on" : "",
+                onclick: () => {
+                  PREFS.restSec = sec;
+                  localStorage.setItem("gym_rest_sec", String(sec));
+                  updateRestClock();
+                  draw();
+                },
+              }, `${sec}초`)))),
+
+        el("div", { class: "set-sec" },
+          el("label", {}, "음성 마이크 버튼 (헬스장 무음 기본)"),
+          el("div", { class: "set-opts two" },
+            [[false, "숨김 (무음 기본)"], [true, "표시"]].map(([v, lbl]) =>
+              el("button", {
+                type: "button",
+                class: PREFS.showMic === v ? "on" : "",
+                onclick: () => {
+                  PREFS.showMic = v;
+                  localStorage.setItem("gym_mic", v ? "1" : "0");
+                  applyPrefs();
+                  draw();
+                },
+              }, lbl)))),
+
+        S ? el("div", { class: "set-sec" },
+          el("label", {}, "코치 AI 사용량"),
+          el("div", { class: "set-info" },
+            el("div", {}, el("b", {}, "이번 달 API 비용"), el("span", {}, "판단 Opus · 기록 Sonnet 자동 전환")),
+            el("b", { style: "font-size:0.98rem" }, G.money(S.cost?.month || 0)))) : null,
+      );
+    };
+    draw();
+    $("#settingsSheet").showModal();
+  }
+  $("#settingsBtn").addEventListener("click", openSettings);
+
+  // ---------- 사진 첨부 (1024px JPEG 축소) ----------
+  $("#photoInput").addEventListener("change", async (e) => {
+    const f = e.target.files[0];
+    e.target.value = "";
+    if (!f) return;
+    const img = await createImageBitmap(f);
+    const scale = Math.min(1, 1024 / Math.max(img.width, img.height));
+    const c = document.createElement("canvas");
+    c.width = Math.round(img.width * scale);
+    c.height = Math.round(img.height * scale);
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    const url = c.toDataURL("image/jpeg", 0.82);
+    pendingImage = { media_type: "image/jpeg", data: url.split(",")[1] };
+    $("#photoThumb").src = url;
+    $("#photoChip").hidden = false;
+  });
+  function clearPhoto() {
+    pendingImage = null;
+    $("#photoChip").hidden = true;
+  }
+  $("#photoClear").addEventListener("click", clearPhoto);
+
+  // ---------- 음성 인식 (설정에서 켠 경우에만) ----------
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let rec = null;
+  let cancelled = false;
+
+  function stopListeningUI() {
+    $("#micBtn").classList.remove("on");
+    $("#micBtn").setAttribute("aria-pressed", "false");
+    $("#listening").hidden = true;
+  }
+  $("#micBtn").addEventListener("click", () => {
+    if (!SR) return;
+    if (rec) { rec.stop(); return; }
+    if (busy) return;
+    cancelled = false;
+    rec = new SR();
+    rec.lang = "ko-KR";
+    rec.interimResults = true;
+    rec.continuous = false;
+    rec.maxAlternatives = 1;
+    const before = $("#input").value.trim();
+    rec.onresult = (e) => {
+      let fin = "", interim = "";
+      for (const r of e.results) (r.isFinal ? (fin += r[0].transcript) : (interim += r[0].transcript));
+      const said = (fin + interim).trim();
+      $("#input").value = [before, said].filter(Boolean).join(" ");
+      $("#listenText").textContent = said || "듣고 있어요…";
+      autoGrow();
+    };
+    rec.onerror = (e) => {
+      cancelled = true;
+      const msg = e.error === "not-allowed" || e.error === "service-not-allowed"
+        ? "마이크 권한이 꺼져 있어요. 브라우저 설정에서 마이크를 허용해 주세요."
+        : e.error === "no-speech" ? null : `음성 인식 오류: ${e.error}`;
+      if (msg) addMsg("err", msg);
+    };
+    rec.onend = () => {
+      rec = null;
+      stopListeningUI();
+      const text = $("#input").value.trim();
+      if (!cancelled && text) send(text);
+    };
+    $("#micBtn").classList.add("on");
+    $("#micBtn").setAttribute("aria-pressed", "true");
+    $("#listenText").textContent = "듣고 있어요…";
+    $("#listening").hidden = false;
+    navigator.vibrate?.(12);
+    rec.start();
+  });
+  $("#listening").addEventListener("click", () => {
+    if (rec) { cancelled = true; rec.abort(); $("#input").value = ""; }
+  });
+
+  // ---------- 탭 전환 ----------
+  function switchView(v) {
+    currentView = v;
+    document.querySelectorAll("#tabs button").forEach((x) => x.classList.toggle("on", x.dataset.view === v));
+    for (const k of ["home", "coach", "calendar", "growth", "routine"]) {
+      const sec = $(`#view-${k}`);
+      if (sec) sec.hidden = k !== v;
+    }
+    if (!S) return;
+    if (v === "coach") scrollFeed();
+    if (v === "calendar") G.renderCalendar(S, $("#calRoot"));
+    if (v === "growth") G.renderGrowth(S, $("#growthRoot"));
+  }
+
+  $("#tabs").addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (b && S) switchView(b.dataset.view);
+  });
+  addEventListener("resize", () => { if (currentView === "growth" && S) G.redrawGrowthLine(S); });
+
+  // 배포판에서는 상단 브랜드를 누르면 관리자 대시보드로 이동
+  if (IS_REMOTE) {
+    const brand = $("#brandEl");
+    brand.replaceWith(el("a", { class: "brand", id: "brandEl", href: "/admin/dashboard/new_dashboard.html", title: "관리자 대시보드로" }, ...brand.childNodes));
+  }
+
+  // ---------- 시작 ----------
+  async function start() {
+    if (IS_REMOTE && !tokenAlive()) return goLogin();
+    await load();
+    const [rawV, sub] = location.hash.slice(1).split(":");
+    const v = rawV === "today" ? "home" : rawV;
+    if (v === "growth" && sub) G.openGrowth(sub);
+    if (["home", "coach", "calendar", "growth", "routine"].includes(v)) switchView(v);
+  }
+  start().catch((err) => {
+    switchView("coach");
+    addMsg("err", `불러오지 못했습니다: ${err.message}`);
+  });
 })();

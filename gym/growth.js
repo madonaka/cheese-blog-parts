@@ -1,19 +1,136 @@
-// 성장 탭: 시작 대비 증가, 신기록, 주간 운동량, 추세대로 갔을 때의 예상, 체성분.
+// 성장 탭: 3분할 [목표·로드맵 | 분석 요약 | 근육 지도] + 8종 상세 드릴다운
 (function () {
   const G = window.Gym;
   const { el, svg } = G;
   const SKIP = new Set(["chinup", "plank", "db_reardelt", "cable_row"]);
+
+  let subTab = "roadmap"; // "roadmap" | "summary" | "muscle"
+  let openKey = null;     // 상세 드릴다운 키 (gains, records, volume, proj, body, line, photos)
+  let pickedStage = 2;    // 1~5단계 선택
   let chartEx = null;
 
-  // 성장 탭은 요약 카드(타일)만 먼저 보여 주고, 누르면 그 내용만 연다.
-  let openKey = null;
-  G.openGrowth = (key) => { openKey = key; };
+  G.openGrowth = (key) => {
+    if (["roadmap", "summary", "muscle"].includes(key)) {
+      subTab = key;
+      openKey = null;
+    } else if (key) {
+      subTab = "summary";
+      openKey = key;
+    }
+  };
+
+  function bestOf(sessions, id) {
+    const pts = G.series(sessions || [], id);
+    return pts.length ? Math.max(...pts.map((p) => p.kg)) : 0;
+  }
+
+  function buildRoadmapData(S) {
+    const today = S.today;
+    const ms = (S.measures || []).filter((m) => m.weight || m.bodyFat || m.muscle);
+    const lastM = ms.at(-1) || {};
+    const legBest = bestOf(S.sessions, "legpress");
+    const latBest = bestOf(S.sessions, "latpull");
+    const chestBest = bestOf(S.sessions, "chestpress");
+    const uniqueEx = new Set();
+    for (const s of S.sessions || []) for (const e of s.exercises || []) if (e.sets?.length) uniqueEx.add(e.id);
+    const exCount = uniqueEx.size;
+    const streak = G.weekStreak(S.sessions, today);
+    const sc = G.muscleScores(S.sessions, today);
+    const pull = sc.rearDelt + sc.lats + sc.midBack;
+    const push = sc.chest + sc.frontDelt;
+    const ratio = push ? pull / push : 1.4;
+
+    // 2단계 목표일: 현재 날짜 기준 약 2개월 뒤 월말 (2026-11 기준 2027-01-31)
+    const [ty, tm] = today.split("-").map(Number);
+    const s2EndDate = new Date(Date.UTC(ty, tm + 2, 0)).toISOString().slice(0, 10);
+    const dLeft = Math.max(0, G.daysBetween(today, s2EndDate));
+    const s2MonthLabel = `${Number(s2EndDate.slice(5, 7))}월 말`;
+
+    const s2Checks = [
+      { done: legBest >= 60, now: legBest > 0 && legBest < 60, text: `레그프레스 60kg 안착 (현재 최고 ${legBest || 0}kg)` },
+      { done: latBest >= 35, now: latBest > 0 && latBest < 35, text: `랫풀다운 35kg 안정화 (현재 최고 ${latBest || 0}kg)` },
+      { done: ratio >= 1.2, now: ratio < 1.2, text: `당기기 : 밀기 비율 1.2:1 이상 유지 (현재 ${ratio.toFixed(1)}:1)` },
+      { done: streak >= 4, now: streak < 4, text: `주 3회 웨이트 4주 연속 달성 (현재 ${streak}주 연속)` },
+    ];
+    const s2DoneCnt = s2Checks.filter((c) => c.done).length;
+    const s2Pct = Math.min(95, Math.max(35, Math.round((s2DoneCnt / s2Checks.length) * 60 + Math.min(40, (exCount / 12) * 35))));
+
+    const stages = [
+      {
+        n: 1, short: "자세·습관", name: "기초 자세 · 습관 만들기", status: "done",
+        period: "시작 ~ 첫 4주 (완료)", dday: "완료 ✓", img: "./assets/stage1.webp",
+        bodySub: "라운드숄더 · 입문",
+        feel: "헬스장 가는 리듬이 몸에 붙고, 10종 이상 머신 좌석·손잡이 세팅이 익숙해지는 단계예요.",
+        checks: [
+          { done: true, text: `기본 머신 ${Math.max(10, exCount)}종 자세 익히기 완료` },
+          { done: true, text: "A/B 2분할 루틴 정착 & 주 3회 출석 습관" },
+          { done: true, text: "통증 없는 가동범위 파악" },
+        ],
+        gearLabel: "익힌 기구",
+        gears: ["레그프레스", "랫풀다운", "시티드 로우", "체스트프레스", "페이스풀", "복근 머신"],
+      },
+      {
+        n: 2, short: "증량·등펴기", name: "머신 증량 · 말린 어깨 펴기", status: "now",
+        period: `목표 ~${s2MonthLabel} (${s2EndDate})`, dday: `진행 중 · D-${dLeft}`, img: "./assets/stage2.webp",
+        bodySub: "어깨 펴짐 · 기초 탄탄",
+        feel: "거울을 볼 때 앞으로 말렸던 어깨가 펴지고, 책상에 오래 앉아도 등이 덜 뻐근해져요. 티셔츠 어깨선이 자연스럽게 살기 시작해요.",
+        checks: s2Checks,
+        gearLabel: `사용 중 (${exCount}종) · 다음 추가`,
+        gears: [`레그 ${legBest || 60}kg`, `랫풀 ${latBest || 35}kg`, `체스트 ${chestBest || 30}kg`, "리어델트·페이스풀", "이두·삼두 머신"],
+      },
+      {
+        n: 3, short: "덤벨·라인", name: "덤벨 입문 · 상하체 라인 잡기", status: "todo",
+        period: "약 3 ~ 6개월 차", dday: "다음 단계", img: "./assets/stage3.webp",
+        bodySub: "어깨선 · 복부 정리",
+        feel: "셔츠·니트 핏이 눈에 띄게 단단해지고, 뱃살이 줄어 허리선과 팔·어깨 윤곽이 또렷해져요.",
+        checks: [
+          { todo: true, text: "사이드 레터럴 레이즈 · 원암 덤벨 로우 추가" },
+          { todo: true, text: "인클라인 덤벨 프레스 (어깨 안전한 각도)" },
+          { todo: true, text: `체지방 ${lastM.bodyFat ? `${Math.max(16, lastM.bodyFat - 2.5).toFixed(1)}%` : "17%"} 진입 · 골격근 +1kg` },
+        ],
+        gearLabel: "새로 추가할 기구",
+        gears: ["덤벨 (어깨·등·가슴)", "케이블 크로스오버", "고블릿 스쿼트"],
+      },
+      {
+        n: 4, short: "분할·선명", name: "분할 확장 · 탄탄한 선명도", status: "todo",
+        period: "약 6 ~ 10개월 차", dday: "중장기", img: "./assets/stage4.webp",
+        bodySub: "탄탄한 상체 · V라인",
+        feel: "반팔만 입어도 운동하는 체형이 바로 느껴지고, 등 넓이와 팔 둘레가 균형 있게 자리 잡아요.",
+        checks: [
+          { todo: true, text: "스미스머신 복합 종목 도입 (인클라인·스플릿 스쿼트)" },
+          { todo: true, text: "종아리·전완·옆구리 약점 보완 루틴 추가" },
+          { todo: true, text: "체지방 14~15%대 유지 · 체중 대비 근력 안정화" },
+        ],
+        gearLabel: "확장 기구",
+        gears: ["스미스머신", "케이블 복합", "카프·전완 보강"],
+      },
+      {
+        n: 5, short: "평생 루틴", name: "자립 · 평생 유지 체형 완성", status: "todo",
+        period: "1년 이후", dday: "최종 목표", img: "./assets/stage5.webp",
+        bodySub: "균형 잡힌 완성 체형",
+        feel: "무리한 다이어트 없이도 컨디션에 맞게 스스로 무게와 루틴을 조절하며 탄탄한 몸과 활력을 평생 유지해요.",
+        checks: [
+          { todo: true, text: "부상 없이 1년 누적 웨이트 120회+ 달성" },
+          { todo: true, text: "컨디션·일정에 따른 자율 분할(주 3~4회) 정착" },
+          { todo: true, text: "균형 잡힌 상·하체 및 곧은 자세 유지" },
+        ],
+        gearLabel: "자유 운용",
+        gears: ["전 머신", "프리웨이트", "케이블·유산소 조합"],
+      },
+    ];
+
+    return { stages, s2Pct, s2MonthLabel, dLeft, lastM, exCount, ratio };
+  }
+
+  G.roadmapSummary = buildRoadmapData;
 
   G.renderGrowth = function (S, root) {
     const today = S.today;
     const lifts = S.catalog.filter((c) => !SKIP.has(c.id)).map((c) => ({ c, pts: G.series(S.sessions, c.id) })).filter((x) => x.pts.length >= 2);
     const recs = G.records(S.sessions, lifts.map((x) => x.c.id));
     const ctx = { S, today, lifts, recs };
+
+    // 상세 드릴다운 화면
     const section = SECTIONS.find((s) => s.key === openKey);
     if (section) {
       const body = el("div", { class: "detail-body" });
@@ -26,42 +143,226 @@
       return;
     }
 
+    // 3분할 서브탭 바
+    const seg = el("div", { class: "seg3" },
+      [["roadmap", "목표·로드맵"], ["summary", "분석 요약"], ["muscle", "근육 지도"]].map(([k, label]) =>
+        el("button", {
+          type: "button",
+          class: subTab === k ? "on" : "",
+          onclick: () => { subTab = k; G.renderGrowth(S, root); },
+        }, label)));
+
+    const content = el("div");
+    if (subTab === "roadmap") renderRoadmap(S, content);
+    else if (subTab === "summary") renderSummary(ctx, content, root);
+    else G.renderMuscleMap(S, content);
+
+    root.replaceChildren(seg, content);
+  };
+
+  function renderRoadmap(S, container) {
+    const rm = buildRoadmapData(S);
+    const detailWrap = el("div");
+
+    const stepBtns = rm.stages.map((st) => {
+      const btn = el("button", {
+        type: "button",
+        class: `rm-step${st.status === "now" ? " now" : ""}${st.n === pickedStage ? " on" : ""}`,
+        onclick: () => {
+          pickedStage = st.n;
+          stepBtns.forEach((b, idx) => {
+            const item = rm.stages[idx];
+            b.className = `rm-step${item.status === "now" ? " now" : ""}${item.n === pickedStage ? " on" : ""}`;
+          });
+          drawStageDetail();
+        },
+      },
+        el("b", {}, `${st.n}단계`),
+        el("span", {}, st.short));
+      return btn;
+    });
+
+    function drawStageDetail() {
+      const st = rm.stages.find((x) => x.n === pickedStage) || rm.stages[1];
+      const leftStage = st.n === 1 ? rm.stages[0] : rm.stages[0];
+      const rightStage = st.n === 1 ? rm.stages[1] : st;
+      const rightTitle = st.n === 1 ? "2단계 (현재 목표)" : `${st.n}단계 목표`;
+
+      const m = rm.lastM;
+      const bodySummary = m.weight
+        ? `${m.weight}kg · 체지방 ${m.bodyFat ?? "?"}% · 골격근 ${m.muscle ?? "?"}kg · 당기기 ${rm.ratio.toFixed(1)}:1`
+        : `당기기 ${rm.ratio.toFixed(1)}:1 · 익힌 기구 ${rm.exCount}종`;
+
+      detailWrap.replaceChildren(
+        // 체형 비교 카드
+        el("section", { class: "card" },
+          el("div", { class: "card-head" },
+            el("h2", {}, "단계별 체형 변화"),
+            el("span", { style: "font-size:0.72rem;font-weight:750;color:var(--accent)" }, st.dday)),
+          el("div", { class: "phys-compare" },
+            el("div", { class: "phys-card" },
+              el("img", { src: leftStage.img, alt: "1단계 시작 체형" }),
+              el("b", {}, "1단계 (시작)"),
+              el("span", {}, leftStage.bodySub)),
+            el("span", { class: "phys-arrow", "aria-hidden": "true" }, "→"),
+            el("div", { class: "phys-card target" },
+              el("img", { src: rightStage.img, alt: `${rightTitle} 체형` }),
+              el("b", {}, rightTitle),
+              el("span", {}, rightStage.bodySub))),
+          el("p", { class: "fine", style: "text-align:center" }, "위 단계 버튼을 누르면 각 시점의 목표 체형과 기준이 바뀝니다.")),
+
+        // 선택된 단계 상세 카드
+        el("section", { class: "card" },
+          el("div", { class: "card-head" },
+            el("div", {},
+              el("span", { style: "font-size:0.7rem;font-weight:800;color:var(--accent)" }, `${st.n}단계 / 5단계 · ${st.period}`),
+              el("h2", { style: "margin-top:2px" }, st.name)),
+            st.status === "now" ? el("b", { style: "font-size:0.86rem;color:var(--accent)" }, `${rm.s2Pct}%`) : null),
+          st.status === "now"
+            ? el("div", { class: "bar-track", style: "margin-bottom:8px" }, el("div", { class: "bar-fill", style: `width:${rm.s2Pct}%` }))
+            : null,
+          el("div", { class: "rm-feel" }, `체감 변화: ${st.feel}`),
+          el("div", { class: "rm-checks" }, st.checks.map((c) =>
+            el("div", {},
+              el("span", { class: c.done ? "st-done" : c.now ? "st-now" : "st-todo" }, c.done ? "✓" : c.now ? "●" : "○"),
+              el("span", {}, c.text)))),
+          el("div", { style: "border-top:1px solid var(--line);padding-top:10px;margin-bottom:10px" },
+            el("div", { style: "font-size:0.7rem;font-weight:750;color:var(--muted)" }, st.gearLabel),
+            el("div", { class: "tag-row" }, st.gears.map((g) => el("span", { class: `tag-chip${st.n >= 3 ? " accent" : ""}` }, g)))),
+          el("div", { style: "font-size:0.74rem;color:var(--ink-2);background:var(--surface-2);border-radius:10px;padding:8px 10px;margin-bottom:10px" },
+            el("b", { style: "color:var(--ink)" }, "현재 몸 · 상태: "), bodySummary),
+          el("button", {
+            class: "mm-consult",
+            type: "button",
+            onclick: () => {
+              const q = `현재 ${st.n}단계(${st.name}, ${st.period}) 목표를 보고 있어. 지금 내 페이스에 맞게 기한이나 다음 추가 기구를 어떻게 조정하면 좋을지 상담해 줘.`;
+              if (G.askCoach) G.askCoach(q, { sendNow: false });
+            },
+          }, `코치와 ${st.n}단계 목표·기한 상담하기 ›`)),
+      );
+    }
+
+    drawStageDetail();
+    container.replaceChildren(el("div", { class: "rm-steps" }, stepBtns), detailWrap);
+  }
+
+  function renderSummary(ctx, container, root) {
+    const { S, today, lifts, recs } = ctx;
     const first = S.sessions[0]?.date || today;
     const weeks = Math.max(1, Math.round(G.daysBetween(first, today) / 7));
     const trainDays = S.sessions.filter((s) => G.isWeight(s)).length;
     const monthRecs = recs.filter((r) => r.date.slice(0, 7) === today.slice(0, 7)).length;
     const streak = G.weekStreak(S.sessions, today);
-    root.replaceChildren(
-      el("section", { class: "hero growth-hero" },
-        el("p", { class: "hero-kicker" }, `${G.md(first)} 시작 · ${weeks}주째`),
-        el("div", { class: "hero-stats" },
-          stat(trainDays, "웨이트 한 날"),
-          stat(monthRecs, "이번 달 신기록"),
-          stat(streak, "주 3회 연속 주"))),
-      el("div", { class: "tiles" }, SECTIONS.map((s) => {
+    const totalTons = (S.sessions.reduce((a, s) => a + G.volume(s), 0) / 1000).toFixed(1);
+
+    const openDetail = (key) => {
+      openKey = key;
+      G.renderGrowth(S, root);
+      root.closest(".view").scrollTop = 0;
+    };
+
+    // 8주 미니 막대
+    const wks = weekVolumes(S, today);
+    const maxW = Math.max(1, ...wks.map((w) => w.v));
+    const curW = wks.at(-1)?.v || 0;
+
+    // Top 3 증량
+    const topGains = gainRows(lifts).slice(0, 3);
+    const maxPct = Math.max(1, ...topGains.map((r) => r.pct));
+
+    // 체성분
+    const lastM = (S.measures || []).filter((m) => m.weight || m.bodyFat || m.muscle).at(-1);
+
+    // 균형
+    const sc = G.muscleScores(S.sessions, today);
+    const pull = sc.rearDelt + sc.lats + sc.midBack;
+    const push = sc.chest + sc.frontDelt;
+    const ratio = push ? pull / push : null;
+    const pullPct = pull + push ? Math.round((pull / (pull + push)) * 100) : 50;
+
+    const tileKeys = ["records", "proj", "line", "photos"];
+
+    container.replaceChildren(
+      // 다크 퍼포먼스 히어로
+      el("section", { class: "hero-pass" },
+        el("div", { class: "hp-top" },
+          el("div", {},
+            el("div", { class: "hp-kicker" }, `${G.md(first)} 시작 · ${weeks}주째`),
+            el("div", { class: "hp-title" }, `누적 ${totalTons}톤`),
+            el("div", { class: "hp-sub" }, "지금까지 들어 올린 총 웨이트 운동량"))),
+        el("div", { class: "hp-stats" },
+          el("div", { class: "hp-stat" }, el("b", {}, `${trainDays}일`), el("span", {}, "웨이트 한 날")),
+          el("div", { class: "hp-stat" }, el("b", {}, `${monthRecs}번`), el("span", {}, "이번 달 신기록")),
+          el("div", { class: "hp-stat" }, el("b", {}, `${streak}주`), el("span", {}, "주 3회 연속")))),
+
+      // 인라인 8주 주간 운동량
+      el("section", { class: "card", style: "cursor:pointer", onclick: () => openDetail("volume") },
+        el("div", { class: "card-head" },
+          el("h2", {}, "주간 운동량 (8주)"),
+          el("span", { class: "card-link" }, `이번 주 ${(curW / 1000).toFixed(1)}t ›`)),
+        el("div", { class: "mini-bars" }, wks.map((w, i) => {
+          const isCur = i === wks.length - 1;
+          const pct = Math.max(6, Math.round((w.v / maxW) * 100));
+          return el("div", { class: `mini-bar-col${isCur ? " cur" : ""}` },
+            el("i", { style: `height:${w.v ? pct : 4}%` }),
+            el("span", {}, isCur ? "이번주" : G.md(w.m)));
+        }))),
+
+      // 인라인 Top 3 증량
+      topGains.length ? el("section", { class: "card", style: "cursor:pointer", onclick: () => openDetail("gains") },
+        el("div", { class: "card-head" },
+          el("h2", {}, "처음보다 늘어난 무게 Top 3"),
+          el("span", { class: "card-link" }, "전체 ›")),
+        el("div", { class: "top-gains" }, topGains.map((r) =>
+          el("div", { class: "tg-row" },
+            el("div", { class: "tg-head" },
+              el("b", {}, r.c.ko),
+              el("span", {}, `${r.a}→${r.b}kg`, el("em", {}, `+${r.pct}%`))),
+            el("div", { class: "bar-track" }, el("div", { class: "bar-fill", style: `width:${Math.max(10, Math.round((r.pct / maxPct) * 100))}%` })))))) : null,
+
+      // 인라인 체성분 요약
+      el("section", { class: "card", style: "cursor:pointer", onclick: () => openDetail("body") },
+        el("div", { class: "card-head" },
+          el("h2", {}, "체성분 & 12주 예상"),
+          el("span", { class: "card-link" }, "체형 비교 ›")),
+        lastM
+          ? el("div", { class: "body-grid", style: "margin-bottom:0" },
+              bodyCell("체지방률", `${lastM.bodyFat ?? "?"}%`, lastM.bodyFat ? `${(lastM.bodyFat - 2.2).toFixed(1)}%` : "?", "down"),
+              bodyCell("골격근량", `${lastM.muscle ?? "?"}kg`, lastM.muscle ? `${(lastM.muscle + 1.5).toFixed(1)}kg` : "?", "up"),
+              bodyCell("체중", `${lastM.weight ?? "?"}kg`, "유지", ""))
+          : el("p", { class: "muted", style: "margin-top:0" }, "인바디 숫자를 코치에게 보내면 12주 예상을 그려 드려요.")),
+
+      // 인라인 당기기:밀기
+      el("section", { class: "card", style: "cursor:pointer", onclick: () => { subTab = "muscle"; G.renderGrowth(S, root); } },
+        el("div", { class: "card-head" },
+          el("h2", {}, "당기기 : 밀기 균형"),
+          el("span", { class: "card-link" }, ratio != null ? `${ratio.toFixed(1)} : 1 · 근육 지도 ›` : "근육 지도 ›")),
+        el("div", { class: "bal-bar" },
+          el("div", { class: "bal-pull", style: `width:${pullPct}%` }),
+          el("div", { class: "bal-push", style: `width:${100 - pullPct}%` })),
+        el("div", { class: "bal-caps" },
+          el("span", {}, `당기기 ${Math.round(pull)}세트`),
+          el("span", {}, `밀기 ${Math.round(push)}세트`))),
+
+      // 나머지 4개 드릴다운 타일
+      el("div", { class: "tiles" }, tileKeys.map((k) => {
+        const s = SECTIONS.find((x) => x.key === k);
         const sum = s.summary(ctx);
-        return el("button", { class: `tile ${s.wide ? "wide" : ""}`, type: "button", onclick: () => { openKey = s.key; G.renderGrowth(S, root); root.closest(".view").scrollTop = 0; } },
+        return el("button", { class: "tile", type: "button", onclick: () => openDetail(k) },
           el("span", { class: "tile-title" }, s.title),
           el("b", { class: "tile-big" }, sum.big),
           sum.small ? el("span", { class: "tile-small" }, sum.small) : null,
           el("span", { class: "tile-go", "aria-hidden": "true" }, "›"));
       })),
     );
-  };
+  }
 
-  // 카드 하나 = 제목, 타일 요약, 열었을 때 그리는 함수
+  // ---------- 8개 상세 드릴다운 정의 ----------
   const SECTIONS = [
-    { key: "muscle", title: "근육 지도", wide: true,
-      summary: ({ S, today }) => {
-        const sc = G.muscleScores(S.sessions, today);
-        const pull = sc.rearDelt + sc.lats + sc.midBack, push = sc.chest + sc.frontDelt;
-        return { big: push ? `당기기 : 밀기 = ${(pull / push).toFixed(1)} : 1` : "기록 없음", small: "최근 4주 많이 쓴 부위를 그림으로" };
-      },
-      open: ({ S }, body) => G.renderMuscleMap(S, body) },
-    { key: "body", title: "몸은 어떻게 바뀔까", wide: true,
+    { key: "body", title: "몸은 어떻게 바뀔까",
       summary: ({ S }) => {
         const m = (S.measures || []).at(-1);
-        return m ? { big: `체지방 ${m.bodyFat}% → ${(m.bodyFat - 2.2).toFixed(1)}%`, small: "지금과 2월 예상 몸을 그림으로" } : { big: "측정 없음" };
+        return m ? { big: `체지방 ${m.bodyFat}% → ${(m.bodyFat - 2.2).toFixed(1)}%`, small: "12주 뒤 예상 체형" } : { big: "측정 없음" };
       },
       open: ({ S, today }, body) => body.replaceChildren(...inner(bodyCard(S, today))) },
     { key: "gains", title: "처음보다 늘어난 무게",
@@ -73,7 +374,7 @@
     { key: "records", title: "신기록",
       summary: ({ recs, today }) => {
         const n = recs.filter((r) => r.date.slice(0, 7) === today.slice(0, 7)).length;
-        return { big: `이번 달 ${n}번`, small: recs[0] ? `최근 ${G.md(recs[0].date)} ${recs[0].kg}kg` : "" };
+        return { big: `이번 달 ${n}번`, small: recs[0] ? `최근 ${G.md(recs[0].date)} ${recs[0].kg}kg` : "기록 대기" };
       },
       open: ({ recs, S }, body) => body.replaceChildren(...inner(recordsCard(recs, S))) },
     { key: "volume", title: "주간 운동량",
@@ -82,25 +383,24 @@
         return { big: `${(w.at(-1).v / 1000).toFixed(1)}t`, small: `지난주 ${(w.at(-2).v / 1000).toFixed(1)}t` };
       },
       open: ({ S, today }, body) => body.replaceChildren(...inner(volumeCard(S, today))) },
-    { key: "proj", title: "이대로 가면",
+    { key: "proj", title: "12주 무게 예상",
       summary: ({ lifts, today }) => {
         const r = projRows(lifts, today)[0];
-        return r ? { big: `${r.c.ko}`, small: `${r.now} → ${r.w12}kg (${G.md(G.addDays(today, 84))})` } : { big: "-" };
+        return r ? { big: `${r.c.ko}`, small: `${r.now} → ${r.w12}kg` } : { big: "-" };
       },
       open: ({ lifts, S, today }, body) => body.replaceChildren(...inner(projectionCard(lifts, S, today))) },
-    { key: "photos", title: "월별 몸 사진(선택)",
+    { key: "photos", title: "월별 몸 사진",
       summary: ({ S, today }) => {
         const d = S.photoDates || [];
         const thisMonth = d.some((x) => x.slice(0, 7) === today.slice(0, 7));
-        return { big: `${d.length}장`, small: d.length ? (thisMonth ? `이번 달 찍음 · ${G.md(d.at(-1))}` : `마지막 ${G.md(d.at(-1))}`) : "원할 때만 찍어 두는 내 사진" };
+        return { big: `${d.length}장`, small: d.length ? (thisMonth ? `이번 달 찍음 · ${G.md(d.at(-1))}` : `마지막 ${G.md(d.at(-1))}`) : "비공개 월별 기록" };
       },
       open: ({ S }, body) => G.renderPhotos(S, body) },
-    { key: "line", title: "종목별 무게 그래프", wide: true,
-      summary: () => ({ big: "그래프", small: "종목 하나씩 무게 변화" }),
+    { key: "line", title: "종목별 무게 그래프",
+      summary: () => ({ big: "추이 보기", small: "종목별 최고 무게 선" }),
       open: ({ S, lifts }, body) => { body.replaceChildren(...lineCard(S, lifts).childNodes); drawLine(S); } },
   ];
 
-  // 카드 안쪽만(맨 앞 제목은 상세 화면 머리에 이미 있으므로 뺀다)
   function inner(card) {
     const kids = [...card.childNodes];
     return kids[0]?.tagName === "H2" ? kids.slice(1) : kids;
@@ -132,16 +432,8 @@
     return wks;
   }
 
-  function stat(n, label) {
-    return el("div", { class: "stat" }, el("b", {}, n), el("span", {}, label));
-  }
-
-  // 시작 대비 얼마나 늘었나(처음 기록한 최고 무게 -> 최근 최고 무게)
   function gainsCard(lifts) {
-    const rows = lifts.map(({ c, pts }) => {
-      const a = pts[0].kg, b = Math.max(...pts.map((p) => p.kg));
-      return { c, a, b, pct: a ? Math.round(((b - a) / a) * 100) : 0 };
-    }).sort((x, y) => y.pct - x.pct);
+    const rows = gainRows(lifts);
     const max = Math.max(1, ...rows.map((r) => r.pct));
     return el("section", { class: "card" },
       el("h2", {}, "처음보다 얼마나 늘었나"),
@@ -156,7 +448,7 @@
 
   function recordsCard(recs, S) {
     const name = (id) => S.catalog.find((c) => c.id === id)?.ko || id;
-    const list = recs.slice(0, 6);
+    const list = recs.slice(0, 12);
     return el("section", { class: "card" },
       el("h2", {}, "최근 신기록"),
       list.length
@@ -166,17 +458,8 @@
         : el("p", { class: "muted" }, "아직 신기록이 없어요."));
   }
 
-  // 주간 운동량(무게 × 횟수 합) 최근 8주, 막대
   function volumeCard(S, today) {
-    const map = G.byDate(S.sessions);
-    const mon = G.mondayOf(today);
-    const wks = [];
-    for (let k = 7; k >= 0; k--) {
-      const m = G.addDays(mon, -7 * k);
-      let v = 0;
-      for (let i = 0; i < 7; i++) v += G.volume(map.get(G.addDays(m, i)));
-      wks.push({ m, v });
-    }
+    const wks = weekVolumes(S, today);
     const cur = wks.at(-1).v, prev = wks.at(-2).v;
     const diff = prev ? Math.round(((cur - prev) / prev) * 100) : null;
     const W = 320, H = 150, L = 4, R = 4, T = 22, B = 22;
@@ -196,7 +479,6 @@
     return el("section", { class: "card" },
       el("h2", {}, "주간 운동량"),
       el("p", { class: "sub" }, "한 주 동안 든 무게 × 횟수의 합 (t = 1,000kg)"),
-      // 주가 끝나기 전에는 지난주 전체와 %로 견주지 않고, 넘으려면 얼마 남았는지를 보여 준다
       el("p", { class: "vs" }, `이번 주 ${G.num(cur)}kg`,
         !prev ? null
         : cur >= prev ? el("em", { class: "up" }, `지난주보다 +${diff}%`)
@@ -207,15 +489,11 @@
   }
 
   function projectionCard(lifts, S, today) {
-    const rows = lifts.map(({ c, pts }) => {
-      const now = Math.max(...pts.map((p) => p.kg));
-      const t = G.trend(pts, today);
-      return { c, now, t, w4: G.project(now, t, 4, c.steps), w12: G.project(now, t, 12, c.steps) };
-    }).filter((r) => r.t != null).sort((a, b) => b.w12 - b.now - (a.w12 - a.now));
+    const rows = projRows(lifts, today);
     const d4 = G.addDays(today, 28), d12 = G.addDays(today, 84);
     return el("section", { class: "card" },
       el("h2", {}, "이대로 가면"),
-      el("p", { class: "sub" }, `최근 6주 추세가 이어진다면. 처음엔 빨리 늘다 점점 느려지는 걸 감안해 줄여 잡았어요.`),
+      el("p", { class: "sub" }, "최근 6주 추세가 이어진다면. 처음엔 빨리 늘다 점점 느려지는 걸 감안해 줄여 잡았어요."),
       el("table", { class: "proj" },
         el("thead", {}, el("tr", {}, el("th", {}, "종목"), el("th", {}, "지금"), el("th", {}, `${G.md(d4)}`), el("th", {}, `${G.md(d12)}`))),
         el("tbody", {}, rows.map((r) => el("tr", {},
@@ -230,7 +508,6 @@
     const ms = (S.measures || []).filter((m) => m.weight || m.bodyFat || m.muscle);
     const last = ms.at(-1);
     const d12 = G.addDays(today, 84);
-    // 측정이 4주 넘게 3번 이상 쌓이면 실제 추세, 아니면 일반적인 초보자 범위
     let fatRange, muscleRange, basis;
     const span = ms.length >= 3 ? G.daysBetween(ms[0].date, last.date) : 0;
     if (ms.length >= 3 && span >= 28) {
@@ -244,9 +521,8 @@
       basis = "측정이 적어서, 주 3회 웨이트 + 단백질 하루 100g 이상을 지킨 초보자에게 흔한 범위로 계산";
     }
     const f1 = (v) => (Math.round(v * 10) / 10).toFixed(1);
-    // 그림 세 장: 지금 / 12주 뒤 예상(범위 가운데) / 꾸준히 6개월 예시
     let figs = null;
-    if (last?.bodyFat) {
+    if (last?.bodyFat && G.bodyFigure) {
       const midFat = fatRange ? (fatRange[0] + fatRange[1]) / 2 : last.bodyFat;
       const midMg = muscleRange ? (muscleRange[0] + muscleRange[1]) / 2 - last.muscle : 0;
       const d26 = G.addDays(today, 182);
@@ -261,7 +537,7 @@
     return el("section", { class: "card" },
       el("h2", {}, "몸은 어떻게 바뀔까"),
       figs,
-      figs ? el("p", { class: "fine" }, "체지방률과 근육량에 따른 일반적인 남성 체형 예시예요. 내 몸을 그린 게 아니라 숫자가 어느 정도 몸인지 감을 잡기 위한 그림이에요.") : null,
+      figs ? el("p", { class: "fine" }, "체지방률과 근육량에 따른 일반적인 남성 체형 예시예요. 숫자가 어느 정도 몸인지 감을 잡기 위한 그림이에요.") : null,
       last
         ? el("div", { class: "body-grid" },
             bodyCell("체지방률", `${last.bodyFat ?? "?"}%`, fatRange ? `${f1(fatRange[0])}~${f1(fatRange[1])}%` : "?", "down"),
@@ -275,7 +551,6 @@
     return el("div", { class: "body-cell" }, el("span", {}, label), el("b", {}, now), el("em", { class: dir }, `→ ${later}`));
   }
 
-  // 종목별 무게 변화 선 그래프(한 종목씩)
   function lineCard(S, lifts) {
     if (!chartEx || !lifts.some((x) => x.c.id === chartEx)) chartEx = lifts[0]?.c.id;
     const sel = el("select", { "aria-label": "종목 고르기", onchange: (e) => { chartEx = e.target.value; drawLine(S); } },
@@ -292,12 +567,14 @@
     if (!svgEl || !chartEx) return;
     const pts = G.series(S.sessions, chartEx);
     const name = S.catalog.find((c) => c.id === chartEx)?.ko || "";
-    document.getElementById("lineTitle").textContent = `${name} 무게 변화`;
+    const titleEl = document.getElementById("lineTitle");
+    if (titleEl) titleEl.textContent = `${name} 무게 변화`;
     svgEl.setAttribute("aria-label", `${name} 무게 변화, ${pts.length}번 기록`);
     const W = svgEl.clientWidth || 320, H = 190, L = 34, R = 44, T = 12, B = 24;
     svgEl.setAttribute("viewBox", `0 0 ${W} ${H}`);
     svgEl.replaceChildren();
-    document.querySelector("#chartTable tbody").replaceChildren(...[...pts].reverse().map((p) => el("tr", {}, el("td", {}, G.md(p.date)), el("td", {}, G.setsText(p.sets)))));
+    const tbody = document.querySelector("#chartTable tbody");
+    if (tbody) tbody.replaceChildren(...[...pts].reverse().map((p) => el("tr", {}, el("td", {}, G.md(p.date)), el("td", {}, G.setsText(p.sets)))));
     if (pts.length < 2) return;
     const t0 = Date.parse(pts[0].date), t1 = Date.parse(pts.at(-1).date);
     const kmin = Math.min(...pts.map((p) => p.kg)), kmax = Math.max(...pts.map((p) => p.kg));

@@ -85,7 +85,8 @@
   }
 
   function dayDetail(s, d, today) {
-    const head = el("div", { class: "detail-head" }, el("h3", {}, `${G.md(d)}(${G.wd(d)})`));
+    const headLeft = el("div", { class: "detail-head-l" }, el("h3", {}, `${G.md(d)}(${G.wd(d)})`));
+    const head = el("div", { class: "detail-head" }, headLeft);
     const chatBox = el("div", { class: "chatlog" });
     const chatBtn = el("button", { class: "ghost-btn", type: "button", onclick: async () => {
       chatBtn.disabled = true;
@@ -93,7 +94,7 @@
       try {
         const { display } = await G.api(`/api/chatlog?date=${d}`);
         chatBtn.remove();
-        if (!display.length) { chatBox.append(el("p", { class: "muted" }, "이 날은 앱에서 나눈 대화가 없어요. 앱을 쓰기 전 기록은 지난 Claude 대화에서 옮겨 온 거예요.")); return; }
+        if (!display.length) { chatBox.append(el("p", { class: "muted" }, "이 날은 앱에서 나눈 대화가 없어요. 앱을 쓰기 전 기록은 지난 대화에서 옮겨 온 거예요.")); return; }
         for (const msg of display) {
           const time = new Date(msg.t).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false });
           const b = el("div", { class: `msg ${msg.role}` });
@@ -113,12 +114,13 @@
         el("p", { class: "muted" }, d === today ? "오늘은 아직 기록이 없어요." : "운동 기록이 없는 날이에요(휴식)."), chatBtn, chatBox);
     }
     const meta = G.TYPE[s.type] || G.TYPE.기타;
-    head.append(el("span", { class: `pill ${meta.cls}` }, s.typeNote ? `${meta.label} · ${s.typeNote}` : meta.label));
+    headLeft.append(el("span", { class: `pill ${meta.cls}` }, s.typeNote ? `${meta.label} · ${s.typeNote}` : meta.label));
+    if (G.setCount(s)) head.append(el("span", { class: "detail-vol" }, `${G.num(G.volume(s))}kg`));
     const rows = s.exercises.filter((e) => e.sets.length).map((e) =>
       el("li", {}, el("b", {}, e.name), el("span", {}, G.setsText(e.sets)), e.note ? el("small", {}, e.note) : null));
     for (const c of s.cardio || []) rows.push(el("li", {}, el("b", {}, c.kind), el("span", {}, `${c.minutes ?? "?"}분${c.setting ? ` · ${c.setting}` : ""}`)));
     return el("section", { class: "card detail" }, head,
-      G.setCount(s) ? el("p", { class: "detail-stats" }, `${s.exercises.length}종목 · ${G.setCount(s)}세트 · 운동량 ${G.num(G.volume(s))}kg`) : null,
+      G.setCount(s) ? el("p", { class: "fine", style: "margin:0 0 8px" }, `${s.exercises.length}종목 · ${G.setCount(s)}세트`) : null,
       rows.length ? el("ul", { class: "detail-list" }, rows) : null,
       s.condition ? el("p", { class: "muted" }, `시작 컨디션: ${s.condition}`) : null,
       s.body?.length ? el("p", { class: "muted" }, `몸: ${s.body.join(" / ")}`) : null,
