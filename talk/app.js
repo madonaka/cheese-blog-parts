@@ -3001,7 +3001,7 @@ function mountKaraoke(hostEl, text, { reading = "", keys = [], maskMode = "open"
         if (!pw.length || pw.length > wIdx.length) return false;
         for (let a = 0; a <= wIdx.length - pw.length; a++) {
           let ok = true;
-          for (let b = 0; b < pw.length; b++) if (pieces[wIdx[a + b]].norm !== pw[b]) { ok = false; break; }
+          for (let b = 0; b < pw.length; b++) if (!enTokLooseEq(pieces[wIdx[a + b]].norm, pw[b])) { ok = false; break; }
           if (ok) {
             for (let b = 0; b < pw.length; b++) {
               pieces[wIdx[a + b]].isKey = true;
@@ -3053,11 +3053,12 @@ function mountKaraoke(hostEl, text, { reading = "", keys = [], maskMode = "open"
     };
 
     let arr = null;
-    if (curMode === "cloze" && forceBlank) arr = splitWith(src, forceBlank, "blank");
+    if (curMode === "cloze" && forceBlank) arr = splitWith(src, jaPhraseAnchor(src, forceBlank) || forceBlank, "blank");
     if (!arr) {
       for (const k of keys) {
-        if (k.length < src.length && src.includes(k)) {
-          arr = splitWith(src, k, curMode === "cloze" ? "blank" : "key");
+        const hit = jaPhraseAnchor(src, k) || k;
+        if (hit.length < src.length && src.includes(hit)) {
+          arr = splitWith(src, hit, curMode === "cloze" ? "blank" : "key");
           if (arr) break;
         }
       }
@@ -5661,17 +5662,56 @@ function redoCard(body, items) {
     } }));
 }
 
+const EN_IRREG_MAP = {
+  made: "make", making: "make", took: "take", taken: "take", taking: "take",
+  got: "get", gotten: "get", getting: "get", had: "have", has: "have", having: "have",
+  went: "go", gone: "go", going: "go", did: "do", does: "do", done: "do",
+  ran: "run", running: "run", gave: "give", given: "give", came: "come", coming: "come",
+  said: "say", kept: "keep", left: "leave", sent: "send", found: "find",
+  met: "meet", saw: "see", seen: "see", told: "tell", thought: "think",
+  bought: "buy", brought: "bring", paid: "pay", spent: "spend",
+};
+function enTokStem(t) {
+  const s = String(t || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (!s) return "";
+  if (EN_IRREG_MAP[s]) return EN_IRREG_MAP[s];
+  if (s.length > 4 && s.endsWith("ies")) return s.slice(0, -3) + "y";
+  if (s.length > 4 && s.endsWith("ied")) return s.slice(0, -3) + "y";
+  if (s.length > 5 && s.endsWith("ing")) return s.slice(0, -3);
+  if (s.length > 4 && s.endsWith("ed")) return s.slice(0, -2);
+  if (s.length > 4 && s.endsWith("es")) return s.slice(0, -2);
+  if (s.length > 3 && s.endsWith("s") && !s.endsWith("ss")) return s.slice(0, -1);
+  return s;
+}
+function enTokLooseEq(a, b) {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const sa = enTokStem(a), sb = enTokStem(b);
+  if (sa === sb) return true;
+  if (sa.length >= 4 && sb.length >= 4 && (sa.startsWith(sb) || sb.startsWith(sa)) && Math.abs(sa.length - sb.length) <= 2) return true;
+  return false;
+}
+function jaPhraseAnchor(ex, word) {
+  if (!ex || !word) return "";
+  if (word.length < ex.length && ex.includes(word)) return word;
+  if (word.endsWith("する") && word.length >= 4) {
+    const stem = word.slice(0, -2);
+    if (stem.length < ex.length && ex.includes(stem)) return stem;
+  }
+  return "";
+}
+
 function hasWordInExample(ex, word) {
   if (!ex || !word) return false;
   if (LANG === "en") {
     const ew = normEnTokens(ex), ww = normEnTokens(word);
     if (!ww.length || ww.length >= ew.length) return false;
     for (let i = 0; i <= ew.length - ww.length; i++) {
-      if (ww.every((t, j) => ew[i + j] === t)) return true;
+      if (ww.every((t, j) => enTokLooseEq(ew[i + j], t))) return true;
     }
     return false;
   }
-  return word.length < ex.length && ex.includes(word);
+  return !!jaPhraseAnchor(ex, word);
 }
 
 // 표현·단어·복습: 표현·단어는 먼저 익히기(Learn) → 빈칸·스피킹 테스트(Quiz) 2단계 (원하면 바로 테스트 전환)
@@ -7497,380 +7537,292 @@ function startVocabFocusSession(phase, customPool = null) {
   if (!customPool && VW.limit > 0 && base.length > VW.limit) {
     base = base.slice(0, VW.limit);
   }
+  // 공부 모드는 보고→빈칸→백지 자동(auto), 시험 모드는 문장 속 단어 빈칸(cloze) 기본 진입!
+  const defaultMask = phase === "study" ? "auto" : "cloze";
   VS = {
     phase, // "study" | "test"
     pool: base,
     i: 0,
-    flipped: false,
-    hintOn: false,
-    input: "",
-    res: null,
+    round: 1,
+    maskMode: defaultMask,
+    listOpen: false,
+    results: {}, // idx -> { ok, said, pct, blankWordOk }
+    scoredKeys: new Set(),
     missed: [],
     right: 0,
+    streak: 0,
     origTotal: base.length,
-    curType: pickVocabQuestionType(0, base[0]),
+    isSrs: false,
+    srsRes: {},
   };
   toast(phase === "test"
-    ? `📝 ${base.length}단어 실전 시험 시작! (${VW.order === "random" ? "🎲 랜덤" : "🔥 오답 우선"})`
-    : `📖 ${base.length}단어 공부 모드 시작!`);
+    ? `⚡ ${base.length}단어 집중 스피킹 시험 시작! (문장 빈칸·즉시 피드백)`
+    : `📖 ${base.length}단어 집중 스피킹 공부 시작!`);
   renderWeak();
 }
 
-function vocabStudyRun(root) {
+// 단어장 통합 집중 스피킹 엔진 (O/X 완전 제거 · 2단계 제출 제거 · 문장 속 단어 빈칸 · 즉시 피드백 · 이전 단어 복귀/재도전)
+function vocabBlitzRun(root) {
   clearVocabAutoTimer();
   const pool = VS.pool || [];
-  if (!pool.length || VS.i >= pool.length) { VS.phase = "testDone"; return vocabTestDoneRun(root); }
-  const vc = pool[VS.i];
-  const pct = Math.round(((VS.i + 1) / Math.max(1, pool.length)) * 100);
-  const tot = (vc.ok || 0) + (vc.wrong || 0);
-  const rate = tot ? Math.round((vc.ok / tot) * 100) : 0;
+  if (!pool.length || VS.i >= pool.length) {
+    if (VS.isSrs) {
+      VS.res = VS.srsRes || {};
+      VS.phase = "done";
+      return vocabDone(root);
+    }
+    VS.phase = "testDone";
+    return vocabTestDoneRun(root);
+  }
+  const idx = VS.i;
+  const vc = pool[idx];
+  const maskPref = VS.maskMode || getPref("vocabMaskMode", "cloze") || "cloze";
+  const resolvedMask = maskPref !== "auto"
+    ? maskPref
+    : VS.round === 1 ? "open" : VS.round === 2 ? "cloze" : "blind";
 
-  const head = el("div", { class: "vt-head" },
-    el("div", { class: "vt-head-row" },
-      el("button", { type: "button", class: "vt-back", onclick: () => { stopSpeak(); if (rec) { try { rec.abort(); } catch {} } VS = { phase: "hub" }; VW.tab = "list"; renderWeak(); } }, "‹ 목록"),
-      el("span", { class: "vt-prog-txt" }, `📖 공부 ${VS.i + 1} / ${pool.length}`),
-      el("button", { type: "button", class: "vt-pill-btn", onclick: () => startVocabFocusSession("test", pool) }, "📝 시험 전환")),
-    el("div", { class: "vt-bar" }, el("i", { style: `width:${pct}%` })));
+  // 예문에 단어가 들어 있으면 문장 속에 단어를 빈칸 배치(스크린샷 2 그대로!), 없으면 단어 자체로 진행
+  const useEx = hasWordInExample(vc.ex, vc.w);
+  const target = useEx ? vc.ex : vc.w;
+  const reading = useEx ? "" : (vc.r || "");
+  const forceBlank = useEx ? vc.w : "";
+  const keys = useEx ? [vc.w] : [];
+  const koHint = useEx
+    ? (vc.exKo || vc.m || "")
+    : (vc.m || "(뜻 없음)");
+  const stageMap = {
+    open: useEx ? "1단계 · 예문 보고 말하기" : "1단계 · 보고 말하기",
+    cloze: useEx ? "2단계 · 문장 빈칸 채우기" : "2단계 · 빈칸 채우기",
+    blind: useEx ? "3단계 · 백지 통문장 말하기" : "3단계 · 백지 말하기",
+  };
+  const prevRec = VS.results?.[idx];
+  const stageLabel = `${stageMap[resolvedMask]}${prevRec ? (prevRec.ok ? " · ✓ 통과함" : " · 🔁 재도전") : ""}`;
 
-  const seg = el("div", { class: "vt-seg" }, [
-    ["meaning", "⚡ 뜻→말하기"],
-    ["card", "👀 단어→뜻"],
-    ["open", "🗣️ 따라읽기"],
+  const pct = Math.round(((idx + 1) / Math.max(1, pool.length)) * 100);
+  const goIdx = (nextI) => {
+    clearVocabAutoTimer();
+    stopSpeak();
+    stopMyAudio();
+    if (rec) { try { rec.abort(); } catch {} }
+    VS.i = Math.max(0, Math.min(pool.length, nextI));
+    VS.listOpen = false;
+    renderWeak();
+  };
+
+  const head = el("div", { class: "blitz-head clean" },
+    el("div", { class: "blitz-top" },
+      el("div", { class: "blitz-meta" },
+        el("button", {
+          type: "button",
+          class: "vt-back",
+          onclick: () => {
+            clearVocabAutoTimer(); stopSpeak(); stopMyAudio(); if (rec) { try { rec.abort(); } catch {} }
+            const backTab = VS.isSrs ? "hub" : "list";
+            VS = { phase: "hub" };
+            VW.tab = backTab;
+            renderWeak();
+          },
+        }, "‹ 목록"),
+        el("b", {}, `⚡ ${idx + 1} / ${pool.length}`),
+        el("span", { class: "blitz-sub-cnt" }, `통과 ${VS.right || 0}`),
+        (VS.streak || 0) >= 2 ? el("span", { class: "combo" }, `🔥 ${VS.streak}`) : null),
+      el("div", { class: "blitz-right" },
+        el("button", {
+          type: "button",
+          class: "blitz-cnt-pill" + (VS.listOpen ? " on" : ""),
+          onclick: () => { VS.listOpen = !VS.listOpen; renderWeak(); },
+        }, VS.listOpen ? "닫기" : "☰ 단어"),
+        !VS.isSrs ? el("button", {
+          type: "button",
+          class: "blitz-cnt-pill",
+          onclick: () => {
+            VW.order = VW.order === "random" ? "wrong" : "random";
+            startVocabFocusSession(VS.phase, pool);
+          },
+        }, VW.order === "random" ? "🎲 랜덤" : "🔥 취약순") : null)),
+    el("div", { class: "vt-bar", style: "margin-top:6px" }, el("i", { style: `width:${Math.max(5, pct)}%` })));
+
+  // 언제든 이전·다음 단어로 점프할 수 있는 접힘 단어 목록
+  const listDrawer = VS.listOpen
+    ? el("div", { class: "vlist", style: "margin-bottom:8px;max-height:200px;overflow-y:auto" }, pool.map((it, pi) => {
+        const r = VS.results?.[pi];
+        const mk = r ? (r.ok ? "⭕" : "❌") : "·";
+        return el("button", {
+          type: "button",
+          class: "vl-item" + (pi === idx ? " now" : ""),
+          onclick: () => goIdx(pi),
+        },
+          el("span", { class: "vl-m" }, mk),
+          el("b", { lang: LANG }, it.w),
+          el("span", {}, it.m || ""));
+      }))
+    : null;
+
+  // 집중 스피킹과 동일한 4단 모드 선택 바 (✨ 자동 / 🗣 보고 / 🧩 빈칸 / ⚡ 백지)
+  const modeBar = el("div", { class: "spk-mode-bar clean", title: "단어 학습·시험 단계 선택" }, [
+    ["auto", "✨ 자동"],
+    ["open", "🗣 보고"],
+    ["cloze", "🧩 빈칸"],
+    ["blind", "⚡ 백지"],
   ].map(([k, t]) => el("button", {
     type: "button",
-    class: VW.studyMask === k ? "on" : "",
-    onclick: () => { VW.studyMask = k; VS.flipped = false; renderWeak(); },
-  }, t)));
-
-  const spBtn = el("button", { type: "button", class: "vt-ico-btn", title: "정상 속도", onclick: (e) => { e.stopPropagation(); speak(vc.w, { btn: spBtn }); } }, "🔊");
-  const slowBtn = el("button", { type: "button", class: "vt-ico-btn", title: "천천히", onclick: (e) => { e.stopPropagation(); speak(vc.w, { slow: true, btn: slowBtn }); } }, "🐢");
-  const micChk = el("button", { type: "button", class: "vt-mic-pill", onclick: (e) => {
-    e.stopPropagation();
-    if (!SR) { toast("이 브라우저는 음성 인식을 지원하지 않아요."); return; }
-    if (rec) { rec.stop(); return; }
-    stopSpeak();
-    micChk.textContent = "🎙 듣는 중…";
-    micChk.classList.add("on");
-    startRec({
-      lang: SPEECH,
-      expect: vc.w,
-      expectReading: vc.r || "",
-      onFinal: (t) => {
-        micChk.classList.remove("on");
-        micChk.textContent = "🎙 발음 체크";
-        if (!t.trim()) { toast("잘 못 들었어요. 다시 말해 보세요."); return; }
-        const ok = matchTargetWord(t, vc);
-        VS.flipped = true;
-        if (ok) { passFx({ vol: 0.14 }); toast(`⭕ 발음 좋아요! (${t})`); }
-        else { toast(`다시 확인해 보세요 (인식: ${t})`); speak(vc.w); }
-        renderWeak();
-      },
-    });
-  } }, "🎙 발음 체크");
-
-  const cardBody = VW.studyMask === "meaning"
-    ? [
-        el("div", { class: "vt-ko-hero" }, vc.m || "(뜻 없음)"),
-        VS.flipped
-          ? el("div", { class: "vt-reveal" },
-              el("div", { class: "vt-word-ans", lang: LANG }, vc.w),
-              vc.r ? el("div", { class: "vt-rd", lang: LANG }, vc.r) : null,
-              vc.ex ? el("div", { class: "vt-ex", lang: LANG }, vc.ex) : null)
-          : el("div", { class: "vt-tap-hint" }, `${LNAME}로 말해 보고 카드를 탭하세요`),
-      ]
-    : VW.studyMask === "card"
-      ? [
-          el("div", { class: "vt-word-hero", lang: LANG }, vc.w),
-          vc.r ? el("div", { class: "vt-rd", lang: LANG }, vc.r) : null,
-          VS.flipped
-            ? el("div", { class: "vt-reveal" },
-                el("div", { class: "vt-ko-ans" }, vc.m || "(뜻 없음)"),
-                vc.ex ? el("div", { class: "vt-ex", lang: LANG }, vc.ex) : null)
-            : el("div", { class: "vt-tap-hint" }, "카드를 탭해서 뜻과 예문 확인"),
-        ]
-      : [
-          el("div", { class: "vt-word-hero", lang: LANG }, vc.w),
-          vc.r ? el("div", { class: "vt-rd", lang: LANG }, vc.r) : null,
-          vc.m ? el("div", { class: "vt-ko-ans" }, vc.m) : null,
-          vc.ex ? el("div", { class: "vt-ex", lang: LANG }, vc.ex) : null,
-        ];
-
-  const card = el("div", { class: "card vt-card", onclick: () => { VS.flipped = !VS.flipped; renderWeak(); } },
-    el("div", { class: "vt-card-meta" },
-      el("span", { class: "vt-meta-l" }, VW.studyMask === "open" ? "소리 내어 따라 읽기" : "카드를 탭해 정답·예문 펼치기"),
-      el("span", { class: "vt-stat-pill" + (vc.wrong >= 2 ? " hot" : "") }, vc.wrong > 0 ? `오답 ${vc.wrong}회 · ${rate}%` : `정답 ${vc.ok}회`)),
-    el("div", { class: "vt-center" },
-      ...cardBody,
-      el("div", { class: "vt-audio-row" }, spBtn, slowBtn, micChk)),
-    el("div", { class: "vt-card-nav", onclick: (e) => e.stopPropagation() },
-      el("button", { type: "button", disabled: VS.i === 0, onclick: () => { if (VS.i > 0) { VS.i--; VS.flipped = false; renderWeak(); } } }, "‹ 이전 단어"),
-      el("button", { type: "button", onclick: () => { VS.i++; VS.flipped = false; renderWeak(); } }, "건너뛰기 · 다음 ›")));
-
-  const answerStudy = (ok) => {
-    stopSpeak();
-    if (rec) { try { rec.abort(); } catch {} }
-    bumpWordStat(vc, ok);
-    if (ok) {
-      VS.right++;
-      addSpokenCount(1);
-      passFx({ vol: 0.14 });
-    } else {
-      if (!VS.missed.find((x) => x.key === vc.key)) VS.missed.push(vc);
-      if (pool.length < VS.origTotal + 5) pool.push(vc);
-      toast("😅 헷갈려요 기록! 오답 +1 & 뒤에서 다시 나와요");
-    }
-    VS.flipped = false;
-    VS.i++;
-    renderWeak();
-  };
-
-  const dock = el("div", { class: "vt-dock-2" },
-    el("button", { type: "button", class: "vt-btn-unsure", onclick: () => answerStudy(false) }, "😅 헷갈려요 (재출제)"),
-    el("button", { type: "button", class: "vt-btn-ok", onclick: () => answerStudy(true) }, "⭕ 외웠어요 ▶"));
-
-  put(root, head, seg, card, dock);
-}
-
-function vocabTestRun(root) {
-  const pool = VS.pool || [];
-  if (!pool.length || VS.i >= pool.length) { clearVocabAutoTimer(); VS.phase = "testDone"; return vocabTestDoneRun(root); }
-  const vc = pool[VS.i];
-  const isMeaningQ = VS.curType === "meaning";
-  const res = VS.res;
-  const pct = Math.round(((VS.i + (res ? 1 : 0)) / Math.max(1, pool.length)) * 100);
-  const tot = (vc.ok || 0) + (vc.wrong || 0);
-  const rate = tot ? Math.round((vc.ok / tot) * 100) : 0;
-  const maskedEx = vc.ex ? vc.ex.replace(vc.w, "____") : "";
-
-  const goNext = () => {
-    clearVocabAutoTimer();
-    stopSpeak();
-    if (rec) { try { rec.abort(); } catch {} }
-    VS.res = null;
-    VS.input = "";
-    VS.hintOn = false;
-    VS.i++;
-    if (VS.i < pool.length) VS.curType = pickVocabQuestionType(VS.i, pool[VS.i]);
-    renderWeak();
-  };
-  const goPrev = () => {
-    if (VS.i <= 0) return;
-    clearVocabAutoTimer();
-    stopSpeak();
-    if (rec) { try { rec.abort(); } catch {} }
-    VS.i--;
-    VS.res = null;
-    VS.input = "";
-    VS.hintOn = false;
-    VS.curType = pickVocabQuestionType(VS.i, pool[VS.i]);
-    renderWeak();
-  };
-
-  const gradeAnswer = (rawAns) => {
-    if (VS.res) return;
-    const ans = String(rawAns || "").trim();
-    if (!ans) { toast("✏️ 답을 입력하거나 🎙 말하기를 눌러 주세요!"); return; }
-    const ok = isMeaningQ ? matchKoreanMeaning(ans, vc.m) : matchTargetWord(ans, vc);
-    if (ok) {
-      bumpWordStat(vc, true);
-      VS.right++;
-      addSpokenCount(1);
-      passFx({ vol: 0.14 });
-      VS.res = { state: "ok", userAnswer: ans, reQueued: false };
-      clearVocabAutoTimer();
-      VS_AUTO_TIMER = setTimeout(() => {
-        VS_AUTO_TIMER = null;
-        if (VS.phase === "test" && VS.res?.state === "ok") goNext();
-      }, 1800);
-    } else {
-      bumpWordStat(vc, false);
-      if (!VS.missed.find((x) => x.key === vc.key)) VS.missed.push(vc);
-      const reQueued = pool.length < VS.origTotal + 5;
-      if (reQueued) pool.push(vc);
-      VS.res = { state: "wrong", userAnswer: ans, reQueued };
-      speak(vc.w);
-    }
-    renderWeak();
-  };
-
-  const markUnsure = () => {
-    clearVocabAutoTimer();
-    if (VS.res && VS.res.state === "ok") {
-      // 정답을 맞혔더라도 애매하면 약점으로 전환!
-      const st = loadVocabStats();
-      if (st[vc.key]) { st[vc.key].ok = Math.max(0, (st[vc.key].ok || 1) - 1); saveVocabStats(st); vc.ok = st[vc.key].ok; }
-      VS.right = Math.max(0, VS.right - 1);
-    }
-    bumpWordStat(vc, false);
-    if (!VS.missed.find((x) => x.key === vc.key)) VS.missed.push(vc);
-    const alreadyQ = VS.res?.reQueued;
-    const reQueued = alreadyQ || (pool.length < VS.origTotal + 5);
-    if (!alreadyQ && reQueued) pool.push(vc);
-    VS.res = { state: "unsure", userAnswer: "헷갈려요 선택", reQueued };
-    toast("😅 헷갈려요 기록! 오답 +1 & 뒤에서 다시 출제돼요");
-    speak(vc.w);
-    renderWeak();
-  };
-
-  const head = el("div", { class: "vt-head" },
-    el("div", { class: "vt-head-row" },
-      el("button", { type: "button", class: "vt-back", onclick: () => { clearVocabAutoTimer(); stopSpeak(); if (rec) { try { rec.abort(); } catch {} } VS = { phase: "hub" }; VW.tab = "list"; renderWeak(); } }, "‹ 목록"),
-      el("span", { class: "vt-prog-txt" }, `📝 ${VS.i + 1} / ${pool.length} · 정답 ${VS.right}`),
-      el("button", { type: "button", class: "vt-pill-btn", onclick: () => {
-        VW.order = VW.order === "random" ? "wrong" : "random";
-        startVocabFocusSession("test", pool);
-      } }, VW.order === "random" ? "🎲 랜덤" : "🔥 취약순")),
-    el("div", { class: "vt-bar" }, el("i", { style: `width:${Math.max(6, pct)}%` })));
-
-  const seg = el("div", { class: "vt-seg" }, [
-    ["mix", "🎲 혼합"],
-    ["speak", "🎙 발음"],
-    ["meaning", "⌨️ 뜻"],
-  ].map(([k, t]) => el("button", {
-    type: "button",
-    class: VW.testType === k ? "on" : "",
+    class: maskPref === k ? "on" : "",
     onclick: () => {
       clearVocabAutoTimer();
-      VW.testType = k;
-      VS.curType = pickVocabQuestionType(VS.i, vc);
-      VS.res = null;
-      VS.hintOn = false;
+      stopSpeak();
+      if (rec) { try { rec.abort(); } catch {} }
+      VS.maskMode = k;
+      setPref("vocabMaskMode", k);
       renderWeak();
     },
   }, t)));
 
-  const spBtn = el("button", { type: "button", class: "vt-chip-audio", onclick: () => speak(vc.w, { btn: spBtn }) }, "🔊 듣기");
-  const slowBtn = el("button", { type: "button", class: "vt-chip-audio", onclick: () => speak(vc.w, { slow: true, btn: slowBtn }) }, "🐢 느리게");
-
-  const flashBox = el("div", { class: "vt-flash-box", hidden: true });
-  const promptNodes = isMeaningQ
-    ? [
-        el("div", { class: "vt-word-hero", lang: LANG }, vc.w),
-        (VS.hintOn || res) && vc.r ? el("div", { class: "vt-rd", lang: LANG }, vc.r) : null,
-        el("div", { class: "vt-audio-row" }, spBtn, slowBtn),
-        flashBox,
-        VS.hintOn && !res && vc.ex ? el("div", { class: "vt-hint-box", lang: LANG }, `💡 문맥: ${vc.ex}`) : null,
-      ]
-    : [
-        el("div", { class: "vt-ko-hero" }, vc.m || "(뜻 없음)"),
-        flashBox,
-        VS.hintOn && !res
-          ? el("div", { class: "vt-hint-box", lang: LANG }, maskedEx ? `💡 문맥: ${maskedEx}` : `💡 ${vc.w.length}글자${vc.r ? ` · 읽기 ${vc.r.length}자` : ""}`)
-          : !res ? el("div", { class: "vt-tap-hint" }, `${LNAME}로 말하거나 아래 입력창에 적어 보세요`) : null,
-      ];
-
-  const revealNode = res
-    ? el("div", { class: "vt-reveal" },
-        el("span", { class: `vt-res-pill ${res.state}` },
-          res.state === "ok" ? "⭕ 정답입니다! (+3점 · 자동 이동 중)"
-          : res.state === "unsure" ? `😅 헷갈려요 기록 (오답 ${vc.wrong}회)`
-          : `❌ 오답 · 내 답: ${res.userAnswer}`),
-        isMeaningQ
-          ? el("div", { class: "vt-ko-ans" }, vc.m || "(뜻 없음)")
-          : el("div", { class: "vt-ans-pair" },
-              el("div", {}, el("div", { class: "vt-word-ans", lang: LANG }, vc.w), vc.r ? el("div", { class: "vt-rd", lang: LANG }, vc.r) : null),
-              el("button", { type: "button", class: "vt-ico-btn", onclick: () => speak(vc.w) }, "🔊")),
-        vc.ex ? el("div", { class: "vt-ex", lang: LANG }, vc.ex) : null,
-        !isMeaningQ && res.state !== "ok" ? pronSelfCheckBar(vc.w) : null,
-        res.reQueued ? el("div", { class: "vt-requeue" }, "🔁 꼭 맞힐 수 있게 뒤에서 한 번 더 출제돼요") : null)
+  // 문장 빈칸/백지 모드에서 핵심 단어의 한국어 뜻 보조 칩 (정답 스펠링은 숨김!)
+  const wordMetaChip = useEx && vc.m
+    ? el("div", { class: "vb-word-chip" },
+        resolvedMask === "open"
+          ? [el("span", { class: "vbw-tag" }, "핵심 단어"), el("b", { lang: LANG }, vc.w), vc.r ? el("span", { class: "vbw-rd" }, vc.r) : null, el("span", { class: "vbw-m" }, vc.m)]
+          : [el("span", { class: "vbw-tag" }, "빈칸 단어 뜻"), el("span", { class: "vbw-m" }, vc.m)])
     : null;
 
-  const card = el("div", { class: `card vt-card ${res ? "st-" + res.state : ""}` },
-    res && res.state === "ok" ? el("div", { class: "vt-auto-wrap" }, el("i", { class: "vt-auto-bar" })) : null,
-    el("div", { class: "vt-card-inner" },
-      el("div", { class: "vt-card-meta" },
-        el("span", { class: "vt-meta-l" + (isMeaningQ ? " ind" : "") }, isMeaningQ ? "⌨️ 한국어 뜻 맞히기" : `🎙 ${LNAME} 발음·표현 맞히기`),
-        el("span", { class: "vt-stat-pill" + (vc.wrong >= 2 ? " hot" : "") }, vc.wrong > 0 ? `오답 ${vc.wrong}회 · ${rate}%` : `정답 ${vc.ok}회`)),
-      el("div", { class: "vt-center" }, ...promptNodes, revealNode),
-      !res ? el("div", { class: "vt-card-nav" },
-        el("button", { type: "button", disabled: VS.i === 0, onclick: goPrev }, "‹ 이전 단어"),
-        el("button", { type: "button", onclick: () => { toast("⏭ 다음 단어로 넘어갔어요"); goNext(); } }, "건너뛰기 · 다음 ›")) : null));
-
-  let dock;
-  if (!res) {
-    const inp = el("input", {
-      class: "vt-input",
-      value: VS.input || "",
-      lang: isMeaningQ ? "ko" : LANG,
-      placeholder: isMeaningQ ? "⌨️ 한국어 뜻 직접 입력 (음성 인식 안 될 때)" : `⌨️ ${LNAME} 표현·발음 직접 입력`,
-      oninput: (e) => { VS.input = e.target.value; },
-    });
-    const form = el("form", {
-      class: "vt-type-form",
-      onsubmit: (e) => { e.preventDefault(); gradeAnswer(inp.value); },
-    }, inp, el("button", { type: "submit", class: "vt-type-btn" }, "확인"));
-
-    const micBtn = el("button", { type: "button", class: "vt-big-mic", title: "눌러서 말하기" }, "🎙");
-    const liveTxt = el("span", {}, "듣고 있어요…");
-    const liveRetry = el("button", { type: "button", class: "spk-rec-btn retry", onclick: () => {
-      if (rec?.resetText) {
-        rec.resetText(isMeaningQ ? "" : vc.w, isMeaningQ ? "" : (vc.r || ""));
-        liveTxt.textContent = "처음부터 다시 말해 보세요…";
+  const recordOutcome = (ok, said, pctVal, blankWordOk) => {
+    const prev = VS.results?.[idx];
+    VS.results ||= {};
+    VS.results[idx] = { ok, said, pct: pctVal, blankWordOk };
+    if (ok) addSpokenCount(1);
+    if (VS.isSrs) {
+      VS.srsRes ||= {};
+      if (!(vc.id in VS.srsRes)) VS.srsRes[vc.id] = ok;
+      else if (ok) VS.srsRes[vc.id] = true; // 이전 단어로 돌아가 다시 맞히면 통과 반영!
+    }
+    if (!prev) {
+      bumpWordStat(vc, ok);
+      if (ok) { VS.right = (VS.right || 0) + 1; VS.streak = (VS.streak || 0) + 1; }
+      else {
+        VS.streak = 0;
+        if (!VS.missed.find((x) => x.key === vc.key)) VS.missed.push(vc);
+        if (pool.length < (VS.origTotal || pool.length) + 5) pool.push(vc);
       }
-    } }, "↺ 다시");
-    const liveCancel = el("button", { type: "button", class: "spk-rec-btn cancel", onclick: () => {
-      if (rec) { try { rec.abort(); } catch {} }
-      micBtn.classList.remove("on");
-      liveEl.hidden = true;
-    } }, "✕ 취소");
-    const liveEl = el("div", { class: "vt-live", hidden: true }, liveTxt, el("div", { class: "vt-live-acts" }, liveRetry, liveCancel));
-    micBtn.onclick = () => {
-      if (!SR) { inp.focus(); toast("음성 인식이 안 되는 브라우저예요. 아래 입력창에 쳐 주세요!"); return; }
-      if (rec) { rec.stop(); return; }
-      stopSpeak();
-      micBtn.classList.add("on");
-      liveEl.hidden = false;
-      liveTxt.textContent = isMeaningQ ? "한국어 뜻을 말해 보세요…" : `${LNAME} 발음을 말해 보세요…`;
-      startRec({
-        lang: isMeaningQ ? "ko-KR" : SPEECH,
-        expect: isMeaningQ ? "" : vc.w,
-        expectReading: isMeaningQ ? "" : (vc.r || ""),
-        onLive: (t) => { if (t) liveTxt.textContent = t; },
-        onFinal: (t) => {
-          micBtn.classList.remove("on");
-          liveEl.hidden = true;
-          if (!t.trim()) { toast("잘 못 들었어요. 다시 말하거나 아래 입력창에 쳐 주세요!"); return; }
-          gradeAnswer(t);
-        },
-      });
-    };
+    } else if (!prev.ok && ok) {
+      // 이전 단어로 돌아가 다시 말해서 맞힌 경우 즉시 통과 수 보정!
+      bumpWordStat(vc, true);
+      VS.right = (VS.right || 0) + 1;
+      VS.streak = (VS.streak || 0) + 1;
+      VS.missed = (VS.missed || []).filter((x) => x.key !== vc.key);
+    }
+  };
 
-    let vtFlashTimer = null;
-    const hintBtn = el("button", {
-      type: "button",
-      class: "vt-side-btn" + (VS.hintOn ? " on" : ""),
-      onclick: () => {
-        // 전체 정답을 0.95초간 번쩍(Flash) 보여준 뒤 숨기고 문맥 힌트 유지!
-        clearTimeout(vtFlashTimer);
-        flashBox.replaceChildren(
-          el("span", { class: "vt-flash-tag" }, "⚡ 1초 플래시"),
-          el("b", { lang: isMeaningQ ? "ko" : LANG }, isMeaningQ ? (vc.m || "(뜻 없음)") : `${vc.w}${vc.r && vc.r !== vc.w ? ` (${vc.r})` : ""}`));
-        flashBox.hidden = false;
-        vtFlashTimer = setTimeout(() => {
-          flashBox.hidden = true;
-          if (!VS.hintOn) { VS.hintOn = true; renderWeak(); }
-        }, 950);
+  put(root, head, listDrawer, modeBar, wordMetaChip,
+    speakDrillCard({
+      target,
+      reading,
+      ko: koHint,
+      stageLabel,
+      maskMode: resolvedMask,
+      keys,
+      forceBlank,
+      limit: useEx ? 7 : 5,
+      cleanStage: true,
+      autoPlayAudio: resolvedMask === "open",
+      canPrev: idx > 0,
+      onPrev: () => goIdx(idx - 1),
+      onSkip: () => goIdx(idx + 1),
+      onDone: (said, sec, audioUrl) => {
+        const jgFull = judgeSpeech(target, said, reading, 72);
+        const jgWord = useEx && resolvedMask === "cloze" ? judgeSpeech(vc.w, said, vc.r || "", 78) : { ok: false, pct: 0 };
+        const ok = jgFull.ok || jgWord.ok;
+        const pctVal = Math.max(jgFull.pct, jgWord.pct);
+        const blankWordOk = !jgFull.ok && jgWord.ok;
+        recordOutcome(ok, said, pctVal, blankWordOk);
+
+        const cancelAuto = () => {
+          clearVocabAutoTimer();
+          autoBarWrap?.remove();
+        };
+        const doneSent = el("div");
+        if (ok) {
+          const dk = mountKaraoke(doneSent, target, { reading, keys, maskMode: "open" });
+          dk.revealAll(true);
+        }
+        const diff = !ok ? pronDiff(target, said, reading) : null;
+        const sp = el("button", { type: "button", class: "tool", onclick: () => { cancelAuto(); speak(target, { btn: sp }); } }, "🔊 원어민");
+        const slow = el("button", { type: "button", class: "tool", onclick: () => { cancelAuto(); speak(target, { slow: true, btn: slow }); } }, "🐢 천천히");
+        const prevBtn = idx > 0 ? el("button", { type: "button", class: "secondary", onclick: () => goIdx(idx - 1) }, "‹ 이전") : null;
+        const retryBtn = el("button", { type: "button", class: "secondary", onclick: () => { cancelAuto(); stopSpeak(); stopMyAudio(); if (rec) { try { rec.abort(); } catch {} } renderWeak(); } }, "↺ 다시 말하기");
+        const nextBtn = el("button", { type: "button", class: ok ? "primary" : "secondary", style: "margin-top:0", onclick: () => goIdx(idx + 1) }, idx + 1 < pool.length ? "다음 ▶" : "결과 보기 ▶");
+
+        // 틀렸을 때 그 자리에서 바로 입에 붙이는 즉시 교정 마이크
+        let fixBox = null;
+        if (!ok) {
+          const fixBadge = el("div", { class: "bf-head" }, "🔥 원어민 듣고 바로 한 번 따라 말하기");
+          const fixHeard = el("div", { class: "bf-heard", lang: LANG }, "아래 버튼을 눌러 정확히 말해 보세요!");
+          const fixMic = el("button", { type: "button", class: "bf-mic" }, "🎙 바로 다시 말하기");
+          fixMic.onclick = () => {
+            if (!SR) { toast("음성 인식이 안 되는 브라우저예요. '↺ 다시 말하기'에서 직접 입력해 주세요."); return; }
+            if (rec) { rec.stop(); return; }
+            stopSpeak();
+            fixMic.classList.add("on");
+            fixHeard.textContent = "듣고 있어요…";
+            startRec({
+              lang: SPEECH,
+              expect: target,
+              expectReading: reading,
+              onLive: (t) => { fixHeard.textContent = t || "듣고 있어요…"; },
+              onFinal: (t) => {
+                fixMic.classList.remove("on");
+                if (!t.trim()) { fixHeard.textContent = "잘 못 들었어요. 다시 눌러 말해 보세요."; return; }
+                const fj = judgeSpeech(target, t, reading, 72);
+                const fw = useEx ? judgeSpeech(vc.w, t, vc.r || "", 78) : { ok: false, pct: 0 };
+                if (fj.ok || fw.ok) {
+                  recordOutcome(true, t, Math.max(fj.pct, fw.pct), !fj.ok && fw.ok);
+                  passFx({ vol: 0.14 });
+                  fixBadge.textContent = "✅ 즉시 교정 완료! 통과로 반영됐어요";
+                  fixMic.textContent = "✅ 통과! 다음으로 이동 중…";
+                  fixMic.disabled = true;
+                  fixHeard.textContent = `인식: ${t}`;
+                  VS_AUTO_TIMER = setTimeout(() => goIdx(idx + 1), 750);
+                } else {
+                  fixHeard.textContent = `조금 달라요(${Math.max(fj.pct, fw.pct)}%): "${t}" — 한 번 더!`;
+                  speak(target);
+                }
+              },
+            });
+          };
+          fixBox = el("div", { class: "blitz-fix-box" }, fixBadge, fixHeard, fixMic);
+        }
+
+        const autoBarWrap = ok ? el("div", { class: "vt-auto-wrap" }, el("i", { class: "vt-auto-bar" })) : null;
+        if (ok) {
+          passFx();
+          VS_AUTO_TIMER = setTimeout(() => {
+            VS_AUTO_TIMER = null;
+            if (["study", "test", "quiz"].includes(VS.phase) && VS.i === idx) goIdx(idx + 1);
+          }, 1650);
+        } else {
+          speak(target);
+        }
+
+        put(root, head, listDrawer, modeBar,
+          el("div", { class: "card spk-card", onclick: cancelAuto },
+            autoBarWrap,
+            el("div", { class: "spk-top" },
+              el("span", { class: "spk-stage-tag" }, `${pctVal}%${ok && sec <= 5 ? ` · ⚡${sec.toFixed(1)}초` : ""}`),
+              el("span", { class: "spk-pill " + (ok ? "ok" : "bad") }, ok ? (blankWordOk ? "✓ 단어 통과" : "✓ 통과!") : "즉시 교정"),
+              starBtn({ text: vc.w, reading: vc.r || "", meaning_ko: vc.m || "", ex_ja: vc.ex || "", ex_ko: vc.exKo || "", kind: "word" })),
+            ok ? el("div", { class: "spk-stage", style: "min-height:56px" }, doneSent) : diff.node,
+            vc.r ? el("div", { class: "spk-reading" }, `${vc.w} · ${vc.r}`) : null,
+            el("div", { class: "spk-hint-row" }, el("span", { class: "spk-hint-tag" }, "뜻"), el("span", {}, useEx && vc.exKo ? `${vc.exKo} (${vc.w} = ${vc.m})` : (vc.m || ""))),
+            el("div", { class: "spk-compare" }, sp, slow),
+            pronSelfCheckBar(target, audioUrl),
+            !ok ? el("div", { class: "note", lang: LANG, style: "text-align:center" }, "내 말(인식): " + (said || "(무응답)")) : null,
+            fixBox,
+            el("div", { class: "row-btns", style: "margin-top:12px" }, prevBtn, retryBtn, nextBtn)));
       },
-    }, "💡 1초 힌트");
-
-    dock = el("div", { class: "vt-dock" },
-      liveEl,
-      form,
-      el("div", { class: "vt-thumb-3" },
-        el("button", { type: "button", class: "vt-side-btn unsure", onclick: markUnsure }, "😅 헷갈려요"),
-        micBtn,
-        hintBtn));
-  } else {
-    dock = el("div", { class: "vt-dock-2" },
-      res.state === "ok"
-        ? el("button", { type: "button", class: "vt-btn-unsure", onclick: markUnsure }, "😅 헷갈려요")
-        : el("button", { type: "button", class: "vt-btn-listen", onclick: () => speak(vc.w) }, "🔊 다시 듣기"),
-      el("button", { type: "button", class: res.state === "ok" ? "vt-btn-ok" : "vt-btn-next", onclick: goNext },
-        VS.i < pool.length - 1 ? (res.state === "ok" ? "바로 다음 문제 ▶" : "다음 문제 ▶") : "시험 결과 보기 ▶"));
-  }
-
-  put(root, head, seg, card, dock);
+    }));
 }
+
+function vocabStudyRun(root) { return vocabBlitzRun(root); }
+function vocabTestRun(root) { return vocabBlitzRun(root); }
 
 function vocabTestDoneRun(root) {
   clearVocabAutoTimer();
@@ -7878,20 +7830,26 @@ function vocabTestDoneRun(root) {
   const total = Math.max(1, pool.length);
   const acc = Math.round(((VS.right || 0) / total) * 100);
   const missed = VS.missed || [];
+  const nextRoundMode = VS.maskMode === "open" ? "cloze" : VS.maskMode === "cloze" ? "blind" : "auto";
+  const nextRoundLabel = nextRoundMode === "cloze"
+    ? "🧩 다음 단계: 문장 빈칸 채우기 도전 ▶"
+    : nextRoundMode === "blind"
+      ? "⚡ 다음 단계: 백지 말하기 도전 ▶"
+      : `⚡ ${(VS.round || 1) + 1}라운드 계속 말하기 ▶`;
   put(root,
     el("div", { class: "card vt-done-card" },
       el("div", { class: "vt-done-emo" }, missed.length === 0 ? "🏆" : "📊"),
-      el("div", { class: "big", style: "text-align:center" }, missed.length === 0 ? "선택한 단어를 전부 맞혔어요!" : `단어 테스트 완료 · 정답률 ${acc}%`),
+      el("div", { class: "big", style: "text-align:center" }, missed.length === 0 ? "선택한 단어를 전부 통과했어요!" : `단어 집중 스피킹 완료 · 통과율 ${acc}%`),
       el("div", { class: "vt-done-grid" },
-        el("div", { class: "vd-cell ok" }, el("span", {}, "정답"), el("b", {}, String(VS.right || 0))),
-        el("div", { class: "vd-cell bad" }, el("span", {}, "오답·헷갈림"), el("b", {}, String(missed.length))),
+        el("div", { class: "vd-cell ok" }, el("span", {}, "통과"), el("b", {}, String(VS.right || 0))),
+        el("div", { class: "vd-cell bad" }, el("span", {}, "오답"), el("b", {}, String(missed.length))),
         el("div", { class: "vd-cell tot" }, el("span", {}, "총 풀이"), el("b", {}, String(pool.length)))),
       spokenStatsEl()),
     missed.length
       ? el("div", { class: "card" },
-          el("div", { class: "h", style: "margin-top:0;color:#dc2626" }, `🔥 틀렸거나 헷갈렸던 단어 (${missed.length}개 · 오답 누적됨)`),
+          el("div", { class: "h", style: "margin-top:0;color:#dc2626" }, `🔥 틀렸던 단어 (${missed.length}개 · 오답 누적됨)`),
           el("div", { class: "hard" }, missed.map((m) => {
-            const sp = el("button", { class: "mini", onclick: () => speak(m.w, { btn: sp }) }, "🔊");
+            const sp = el("button", { class: "mini", onclick: () => speak(m.ex || m.w, { btn: sp }) }, "🔊");
             return el("div", { class: "hard-item" },
               el("b", { lang: LANG }, m.w),
               el("span", { class: "mn" }, m.m || ""),
@@ -7900,9 +7858,20 @@ function vocabTestDoneRun(root) {
           })))
       : el("div", { class: "note good" }, "틀린 단어가 0개예요! 오답 통계가 자동 반영되었습니다 👏"),
     missed.length
-      ? el("button", { class: "primary", style: "margin-top:10px", onclick: () => startVocabFocusSession("test", missed) }, `🔁 틀린·헷갈린 ${missed.length}개만 바로 재시험`)
-      : null,
-    el("button", { class: missed.length ? "secondary" : "primary", style: "width:100%;margin-top:8px", onclick: () => { VS = { phase: "hub" }; VW.tab = "list"; renderWeak(); } }, "📋 단어 목록으로 돌아가기"));
+      ? el("button", { class: "primary", style: "margin-top:10px", onclick: () => startVocabFocusSession("test", missed) }, `🔁 틀린 ${missed.length}개만 바로 재도전`)
+      : el("button", { class: "primary", style: "margin-top:10px", onclick: () => {
+          VS.round = (VS.round || 1) + 1;
+          VS.i = 0;
+          VS.right = 0;
+          VS.streak = 0;
+          VS.missed = [];
+          VS.results = {};
+          VS.maskMode = nextRoundMode;
+          VS.phase = "test";
+          VS.pool = shuffleItems(pool.slice(0, VS.origTotal || pool.length));
+          renderWeak();
+        } }, nextRoundLabel),
+    el("button", { class: "secondary", style: "width:100%;margin-top:8px", onclick: () => { VS = { phase: "hub" }; VW.tab = "list"; renderWeak(); } }, "📋 단어 목록으로 돌아가기"));
 }
 
 function renderWeak() {
@@ -7911,11 +7880,11 @@ function renderWeak() {
   if (VS.phase === "study") return vocabStudyRun(root);
   if (VS.phase === "test") return vocabTestRun(root);
   if (VS.phase === "testDone") return vocabTestDoneRun(root);
-  if (VS.phase !== "hub") setTimeout(() => { if (!root.querySelector(".back-bar")) root.prepend(backBar(VS.phase === "combo" ? "문형 × 단어" : VS.phase === "smart" ? "⚡ 스마트 스피킹 복습" : "오늘의 단어", goBack)); }, 0);
-  if (VS.phase === "learn") return vocabLearn(root);
   if (VS.phase === "quiz") return vocabQuiz(root);
-  if (VS.phase === "done") return vocabDone(root);
   if (VS.phase === "combo") return comboRun(root);
+  if (VS.phase !== "hub") setTimeout(() => { if (!root.querySelector(".back-bar")) root.prepend(backBar(VS.phase === "smart" ? "⚡ 스마트 스피킹 복습" : "오늘의 단어", goBack)); }, 0);
+  if (VS.phase === "learn") return vocabLearn(root);
+  if (VS.phase === "done") return vocabDone(root);
   if (VS.phase === "smart") return smartReviewRun(root);
   if (VS.phase === "loading") return put(root, el("div", { class: "card" }, thinkingEl(VS.msg || "준비 중")));
   if (!VB) { put(root, el("div", { class: "card" }, thinkingEl("단어장 불러오는 중"))); api("/api/vocab/state", { method: "POST", body: "{}" }).then((x) => { VB = x; SAVED = new Set(x.saved.map((i) => i.w)); renderWeak(); }).catch((e) => toast(e.message)); return; }
@@ -7942,10 +7911,10 @@ function renderWeak() {
         el("span", { class: "ico" }, "⚡"),
         el("div", {}, el("b", {}, `스마트 스피킹 복습 (${myItems.length}개)`), el("span", {}, "저장·약점 표현을 보고→빈칸→가림 3단계 반복 발화"))),
       el("button", { class: "challenge vhub-card vhub-test-card", onclick: () => { VW.tab = "list"; startVocabFocusSession("test"); } },
-        el("span", { class: "ico" }, "📝"),
+        el("span", { class: "ico" }, "⚡"),
         el("div", {},
-          el("b", {}, "단어 실전 시험 ", el("em", { class: "vhub-hot-tag" }, "오답 우선")),
-          el("span", {}, "발음·뜻 말하기 + 타이핑 채점 · 틀린 단어 끝까지 재출제"))),
+          el("b", {}, "단어 집중 스피킹 시험 ", el("em", { class: "vhub-hot-tag" }, "문장 빈칸")),
+          el("span", {}, "보고·문장 빈칸·백지 단계 선택 · 말하자마자 즉시 피드백"))),
       el("div", { class: "vhub-grid2" },
         el("button", { class: "vhub-mini-card", onclick: startVocabToday },
           el("div", { class: "vm-top" }, el("span", { class: "vm-ico" }, "📚"), el("b", {}, "오늘의 단어")),
@@ -8093,8 +8062,8 @@ function renderWeak() {
         ? el("button", { type: "button", class: "vl-clear", onclick: () => { VW.selected = {}; renderWeak(); } }, "체크 초기화")
         : el("span", { class: "vl-hint" }, "단어를 탭해 직접 고를 수도 있어요")),
     el("div", { class: "vl-dock-btns" },
-      el("button", { type: "button", class: "vl-btn-study", disabled: !targetCount, onclick: () => startVocabFocusSession("study") }, `📖 공부 모드 (${targetCount})`),
-      el("button", { type: "button", class: "vl-btn-test", disabled: !targetCount, onclick: () => startVocabFocusSession("test") }, `📝 시험 모드 (${targetCount}) ▶`)));
+      el("button", { type: "button", class: "vl-btn-study", disabled: !targetCount, onclick: () => startVocabFocusSession("study") }, `🗣 보고 익히기 (${targetCount})`),
+      el("button", { type: "button", class: "vl-btn-test", disabled: !targetCount, onclick: () => startVocabFocusSession("test") }, `🧩 빈칸·백지 시험 (${targetCount}) ▶`)));
 
   put(root, tabBar, row1, row2, listNodes, gradDetails, stickyDock);
 }
@@ -8152,11 +8121,11 @@ function smartReviewRun(root) {
     : VS.round === 1 ? "open" : VS.round === 2 ? "cloze" : "blind";
   const stageLabel = `${it.source} · R${VS.round} (${VS.i + 1}/${list.length})`;
 
-  const modeBar = el("div", { class: "spk-mode-bar" }, [
-    ["auto", "✨ 3단계 자동"],
-    ["open", "🗣️ 보고 말하기"],
-    ["cloze", "🧩 빈칸 채우기"],
-    ["blind", "⚡ 전체 가림"],
+  const modeBar = el("div", { class: "spk-mode-bar clean" }, [
+    ["auto", "✨ 자동"],
+    ["open", "🗣 보고"],
+    ["cloze", "🧩 빈칸"],
+    ["blind", "⚡ 백지"],
   ].map(([k, t]) => el("button", { type: "button", class: maskPref === k ? "on" : "", onclick: () => { setPref("smartMaskMode", k); renderWeak(); } }, t)));
 
   put(root,
@@ -8171,9 +8140,13 @@ function smartReviewRun(root) {
       keys: it.word && it.word !== it.text ? [it.word] : [],
       forceBlank: it.forceBlank,
       limit: 6,
+      cleanStage: true,
+      canPrev: VS.i > 0,
+      onPrev: () => { stopSpeak(); stopMyAudio(); if (rec) { try { rec.abort(); } catch {} } VS.i = Math.max(0, VS.i - 1); renderWeak(); },
+      onSkip: () => { stopSpeak(); stopMyAudio(); if (rec) { try { rec.abort(); } catch {} } VS.i++; renderWeak(); },
       onDone: (said, sec, audioUrl) => {
         const jgFull = judgeSpeech(it.text, said, it.reading, 75);
-        const jgWord = it.word && it.word !== it.text ? judgeSpeech(it.word, said, "", 70) : { ok: false, pct: 0 };
+        const jgWord = it.word && it.word !== it.text ? judgeSpeech(it.word, said, "", 75) : { ok: false, pct: 0 };
         const ok = jgFull.ok || jgWord.ok;
         const pct = Math.max(jgFull.pct, jgWord.pct);
         VS.totalDone++;
@@ -8183,15 +8156,16 @@ function smartReviewRun(root) {
         dk.revealAll(ok);
         const sp = el("button", { class: "tool" }, "🔊 원어민"); sp.onclick = () => speak(it.text, { btn: sp });
         const slow = el("button", { class: "tool" }, "🐢 천천히"); slow.onclick = () => speak(it.text, { slow: true, btn: slow });
+        const prevBtn = VS.i > 0 ? el("button", { class: "secondary", onclick: () => { stopSpeak(); stopMyAudio(); VS.i = Math.max(0, VS.i - 1); renderWeak(); } }, "‹ 이전") : null;
         const retryBtn = el("button", { class: "secondary", onclick: () => { stopSpeak(); stopMyAudio(); renderWeak(); } }, "↺ 다시 말하기");
-        const nextBtn = el("button", { class: "primary", onclick: () => { stopSpeak(); stopMyAudio(); VS.i++; renderWeak(); } }, VS.i + 1 < list.length ? "다음 문장 ▶" : "라운드 완료");
+        const nextBtn = el("button", { class: "primary", style: "margin-top:0", onclick: () => { stopSpeak(); stopMyAudio(); VS.i++; renderWeak(); } }, VS.i + 1 < list.length ? "다음 ▶" : "라운드 완료");
         put(root,
           el("div", { class: "stepdots" }, list.map((_, idx) => el("span", { class: idx <= VS.i ? "ok" : "" }))),
           modeBar,
           el("div", { class: "card spk-card" },
             el("div", { class: "spk-top" },
               el("span", { class: "spk-stage-tag" }, `일치 ${pct}%`),
-              el("span", { class: "spk-pill " + (ok ? "ok" : "bad") }, ok ? "✓" : "다시 확인"),
+              el("span", { class: "spk-pill " + (ok ? "ok" : "bad") }, ok ? "✓ 통과" : "다시 확인"),
               starBtn({ text: it.word || it.text, reading: it.reading, meaning_ko: it.ko, kind: "sentence" })),
             ok ? el("div", { class: "spk-stage", style: "min-height:64px" }, doneSent) : pronDiff(it.text, said, it.reading).node,
             LANG === "ja" && it.reading ? el("div", { class: "spk-reading" }, it.reading) : null,
@@ -8199,7 +8173,7 @@ function smartReviewRun(root) {
             pronSelfCheckBar(it.text, audioUrl),
             it.ko ? el("div", { class: "spk-hint-row" }, el("span", { class: "spk-hint-tag" }, "Hint"), el("span", {}, it.ko)) : null,
             !ok ? el("div", { class: "note", lang: LANG, style: "text-align:center" }, "내 말: " + (said || "(무응답)")) : null,
-            el("div", { class: "row-btns", style: "margin-top:12px" }, retryBtn, nextBtn)));
+            el("div", { class: "row-btns", style: "margin-top:12px" }, prevBtn, retryBtn, nextBtn)));
         if (!ok) speak(it.text);
       },
     }));
@@ -8215,7 +8189,38 @@ async function startVocabToday() {
     if (VS.phase !== "loading") return; // 기다리다 뒤로 나감
     const quiz = [...r.fresh, ...r.due].sort(() => Math.random() - 0.5);
     if (!quiz.length) { VS = { phase: "hub" }; toast("오늘 할 단어를 다 했어요!"); renderWeak(); return; }
-    VS = { phase: r.fresh.length ? "learn" : "quiz", fresh: r.fresh, queue: quiz.map((x) => x.id), items: Object.fromEntries(quiz.map((x) => [x.id, x])), i: 0, li: 0, res: {}, tries: {} };
+    const pool = quiz.map((x) => ({
+      key: x.w,
+      id: x.id,
+      w: x.w,
+      r: x.r || "",
+      m: x.m || "",
+      ex: x.ex_ja || "",
+      exKo: x.ex_ko || "",
+      emoji: x.emoji || "",
+      level: x.level || "",
+      ok: 0,
+      wrong: 0,
+    }));
+    VS = {
+      phase: r.fresh.length ? "learn" : "quiz",
+      fresh: r.fresh,
+      pool,
+      items: Object.fromEntries(quiz.map((x) => [x.id, x])),
+      i: 0,
+      li: 0,
+      round: 1,
+      maskMode: "cloze",
+      listOpen: false,
+      results: {},
+      missed: [],
+      right: 0,
+      streak: 0,
+      origTotal: pool.length,
+      isSrs: true,
+      srsRes: {},
+      res: {},
+    };
   } catch (e) { toast(e.message); VS = { phase: "hub" }; }
   renderWeak();
 }
@@ -8231,8 +8236,10 @@ function vocabLearn(root) {
       el("div", { class: "pt-mean", style: "text-align:center;margin:6px 0 10px" }, w.m),
       el("div", { class: "model", lang: LANG, style: "text-align:left" }, w.ex_ja, el("div", { class: "note" }, w.ex_ko)),
       el("div", { class: "model-tools", style: "justify-content:center" }, sp, sp2, starBtn({ text: w.w, reading: w.r, meaning_ko: w.m, ex_ja: w.ex_ja, ex_ko: w.ex_ko }))),
-    el("button", { class: "primary", onclick: () => { VS.li++; stopSpeak(); renderWeak(); } }, VS.li + 1 < VS.fresh.length ? "다음 단어" : "이제 시험 보기"),
-    el("button", { class: "secondary", style: "width:100%;margin-top:8px", onclick: () => { VS.phase = "quiz"; renderWeak(); } }, "익히기 건너뛰고 바로 시험"));
+    el("div", { class: "row-btns" },
+      VS.li > 0 ? el("button", { class: "secondary", onclick: () => { VS.li--; stopSpeak(); renderWeak(); } }, "‹ 이전") : null,
+      el("button", { class: "primary", style: "margin-top:0", onclick: () => { VS.li++; stopSpeak(); renderWeak(); } }, VS.li + 1 < VS.fresh.length ? "다음 단어 ▶" : "집중 스피킹 시험 ▶")),
+    el("button", { class: "secondary", style: "width:100%;margin-top:8px", onclick: () => { stopSpeak(); VS.phase = "quiz"; renderWeak(); } }, "익히기 건너뛰고 바로 시험"));
   speak(w.w);
 }
 // 시험: 상자가 낮으면 그림·뜻 보고 말하기, 높으면 낱말 보고 뜻 떠올리기(스스로 채점)
@@ -8268,60 +8275,9 @@ function altCard(target, said, ko = "", onVerdict = null) {
   }).catch(() => box.remove());
   return box;
 }
-// 단어 사이 옮겨 다니기: 이전·다음·목록
-function vocabNav(root) {
-  const go = (i) => { stopSpeak(); stopMyAudio(); if (rec) { try { rec.abort(); } catch {} } VS.i = Math.max(0, Math.min(VS.queue.length - 1, i)); VS.list = false; renderWeak(); };
-  const mark = (id) => (id in VS.res ? (VS.res[id] ? "⭕" : "❌") : "·");
-  const nav = el("div", { class: "vnav" },
-    el("button", { class: "mini", disabled: VS.i <= 0, onclick: () => go(VS.i - 1) }, "‹ 이전"),
-    el("button", { class: "mini", onclick: () => { VS.list = !VS.list; renderWeak(); } }, VS.list ? "목록 닫기" : "☰ 단어 목록"),
-    el("button", { class: "mini", disabled: VS.i >= VS.queue.length - 1, onclick: () => go(VS.i + 1) }, "다음 ›"),
-    el("button", { class: "mini", onclick: () => { VS.i = VS.queue.length; renderWeak(); } }, "여기까지 끝내기"));
-  if (!VS.list) return nav;
-  const seen = new Set();
-  const rows = VS.queue.map((id, i) => [id, i]).filter(([id]) => (seen.has(id) ? false : seen.add(id)));
-  return [nav, el("div", { class: "vlist" }, rows.map(([id, i]) => { const w = VS.items[id];
-    return el("button", { class: "vl-item" + (i === VS.i ? " now" : ""), onclick: () => go(i) }, el("span", { class: "vl-m" }, mark(id)), el("b", { lang: LANG }, w.w), el("span", {}, w.m)); }))];
-}
+// 오늘의 단어 시험: O/X·2단계 제출 완전 폐지 → 집중 스피킹 통합 엔진(문장 빈칸·즉시 피드백·이전 복귀)으로 통일
 function vocabQuiz(root) {
-  if (VS.i >= VS.queue.length) { VS.phase = "done"; return renderWeak(); }
-  const id = VS.queue[VS.i];
-  const w = VS.items[id];
-  const tries = VS.tries[id] || 0;
-  const head = el("div", {}, el("div", { class: "step-name" }, `${VS.i + 1} / ${VS.queue.length}${tries ? " · 🔁 다시" : ""} · ${w.level || ""}${id in VS.res ? (VS.res[id] ? " · ⭕ 맞힘" : " · ❌ 틀림") : ""}`),
-    el("div", { class: "stepdots" }, el("span", { class: "ok", style: `flex:${VS.i}` }), el("span", { style: `flex:${Math.max(1, VS.queue.length - VS.i)}` })), vocabNav(root));
-  const record = (ok) => {
-    if (ok) passFx();
-    if (!(id in VS.res)) VS.res[id] = ok; // 간격 반복에는 첫 답만
-    VS.tries[id] = tries + 1;
-    if (!ok && tries < 1) VS.queue.push(id); // 틀리면 끝에 한 번 더
-    VS.i++;
-  };
-  const recall = (w.box >= 2 && !w.isNew) || w.kind === "sentence";
-  if (recall) {
-    const ans = el("div", { hidden: true }, el("div", { class: "note", style: "text-align:center" }, w.r), el("div", { class: "pt-mean", style: "text-align:center;margin:6px 0" }, w.m), w.ex_ja ? el("div", { class: "model", lang: LANG }, w.ex_ja, el("div", { class: "note" }, w.ex_ko)) : null,
-      el("div", { class: "row-btns" }, el("button", { class: "secondary", onclick: () => { record(false); renderWeak(); } }, "❌ 몰랐어요"), el("button", { class: "primary", onclick: () => { record(true); renderWeak(); } }, "⭕ 알았어요")));
-    const showB = el("button", { class: "primary", onclick: () => { ans.hidden = false; showB.hidden = true; speak(w.w); } }, "뜻 보기");
-    put(root, head, el("div", { class: "card ans" }, el("span", { class: "speak-pill rv" }, "뜻을 떠올려 보세요"), el("div", { class: "ans-q big", lang: LANG }, w.w), ans), showB);
-    return;
-  }
-  put(root, head, answerCard({ prompt: w.m, emoji: w.emoji, limit: 3, big: true, expect: w.w, expectReading: w.r || "", instant: true, autoStop: 85,
-    hint: "마이크를 누르고 말하면 맞는 순간 바로 넘어가요. 안 넘어가면 마이크를 한 번 더 누르세요", onDone: (said, sec, audioUrl, how = {}) => {
-    const jg = judgeSpeech(w.w, said, w.r || "", 70), pct = jg.pct;
-    const ok = jg.ok;
-    record(ok);
-    const diff = !ok && said ? pronDiff(w.w, said, w.r || "") : null;
-    const sp = el("button", { class: "tool" }, "🔊"); sp.onclick = () => speak(w.ex_ja || w.w, { btn: sp });
-    put(root, head, el("div", { class: "card ans" }, el("div", { class: "ans-emoji" }, ok ? "⭕" : "❌"), el("div", { class: "ans-q big", lang: LANG }, w.w), el("div", { class: "note", style: "text-align:center" }, `${w.r} · ${w.m}`),
-      el("div", { class: "note", lang: LANG, style: "text-align:center" }, `내 말: ${said || "(무응답)"} · 일치 ${pct}%${sec <= 3 && ok ? " · ⚡빠름" : ""}`),
-      diff ? diff.node : null,
-      !ok && said && how.spoken ? pronTipCard(w.w, said, w.r || "") : null,
-      w.ex_ja ? el("div", { class: "model", lang: LANG }, w.ex_ja, el("div", { class: "note" }, w.ex_ko)) : null,
-      el("div", { class: "model-tools", style: "justify-content:center" }, sp, starBtn({ text: w.w, reading: w.r, meaning_ko: w.m, ex_ja: w.ex_ja, ex_ko: w.ex_ko })),
-      pronSelfCheckBar(w.ex_ja || w.w, audioUrl)),
-      el("button", { class: "primary", onclick: () => { stopSpeak(); stopMyAudio(); renderWeak(); } }, "다음"));
-    speak(w.w);
-  } }));
+  return vocabBlitzRun(root);
 }
 async function vocabDone(root) {
   const ids = Object.keys(VS.res);
@@ -8331,63 +8287,232 @@ async function vocabDone(root) {
     const r = await api("/api/vocab/answer", { method: "POST", body: JSON.stringify({ results: ids.map((id) => ({ id, ok: VS.res[id] })) }) });
     VB.vocab = r.vocab; S.xp = r.xp; S.todayXp = r.todayXp; renderTop();
   } catch (e) { toast(e.message); }
-  const wrong = ids.filter((k) => !VS.res[k]).map((k) => VS.items[k]);
+  const wrong = ids.filter((k) => !VS.res[k]).map((k) => VS.items[k]).filter(Boolean);
   put(root, el("div", { class: "card" }, el("div", { class: "report-top" }, el("div", { class: `stamp txt ${ok === ids.length ? "g-S" : "g-A"}` }, `${ok}/${ids.length}`),
       el("div", {}, el("div", { class: "big" }, "오늘의 단어 끝"), el("div", { class: "sub" }, "맞힌 건 다음 간격으로, 틀린 건 내일 다시 나와요")))),
     wrong.length ? [el("div", { class: "h" }, "내일 다시 볼 단어"), el("div", { class: "hard" }, wrong.map((w) => el("div", { class: "hard-item" }, el("span", {}, w.emoji), el("b", { lang: LANG }, w.w), el("span", { class: "rd" }, w.r), el("span", { class: "mn" }, w.m))))] : null,
     el("button", { class: "primary", style: "margin-top:12px", onclick: () => startCombo(10) }, "🧩 이 단어들로 문형 × 단어 10문장"),
     el("button", { class: "secondary", style: "width:100%;margin-top:8px", onclick: () => { VS = { phase: "hub" }; renderWeak(); } }, "단어장으로"));
 }
-// 문형 × 단어 조합 문장
+// 문형 × 단어 조합 문장 (집중 스피킹 방식: 즉시 피드백 · 문장 빈칸 선택 · 이전 문장 복귀 · 일괄 채점 폐지!)
 async function startCombo(n) {
   VS = { phase: "loading", msg: "배운 문형에 단어를 끼워 문장을 만드는 중 (15초쯤)" }; renderWeak();
   try {
     const r = await api("/api/vocab/combo", { method: "POST", body: JSON.stringify({ n }) });
     if (VS.phase !== "loading") return; // 기다리다 뒤로 나감
-    VS = { phase: "combo", items: r.items, i: 0, answers: [], graded: null };
+    VS = {
+      phase: "combo",
+      items: r.items,
+      i: 0,
+      maskMode: getPref("comboMaskMode", "cloze") || "cloze",
+      listOpen: false,
+      results: {}, // i -> { ok, said, pct }
+      streak: 0,
+    };
   } catch (e) { toast(e.message); VS = { phase: "hub" }; }
   renderWeak();
 }
 function comboRun(root) {
-  const list = VS.items;
-  if (VS.graded) {
-    const V2 = { ok: "⭕", awkward: "△", wrong: "❌" };
-    const okN = VS.graded.filter((x) => x.verdict === "ok").length;
-    put(root, el("div", { class: "card" }, el("div", { class: "report-top" }, el("div", { class: "stamp txt g-A" }, `${okN}/${list.length}`), el("div", {}, el("div", { class: "big" }, "문형 × 단어 결과"), el("div", { class: "sub" }, "틀린 문장은 약점 노트에 담았어요. 🎙로 바로 다시 말해 보세요.")))),
+  clearVocabAutoTimer();
+  const list = VS.items || [];
+  if (!list.length) { VS = { phase: "hub" }; return renderWeak(); }
+
+  // 완료 결과 화면 (이미 매 문장 즉시 피드백 완료 → 기다림 0초!)
+  if (VS.i >= list.length) {
+    const okN = list.filter((_, i) => VS.results?.[i]?.ok).length;
+    const missedIdx = list.map((_, i) => i).filter((i) => !VS.results?.[i]?.ok);
+    put(root,
+      el("div", { class: "card" },
+        el("div", { class: "report-top" },
+          el("div", { class: `stamp txt ${okN === list.length ? "g-S" : "g-A"}` }, `${okN}/${list.length}`),
+          el("div", {},
+            el("div", { class: "big" }, "문형 × 단어 완료!"),
+            el("div", { class: "sub" }, missedIdx.length ? "틀렸던 문장을 바로 다시 도전하거나 🎙 눌러 연습해 보세요." : "10문장 모두 완벽하게 통과했어요!"))),
+        spokenStatsEl()),
       list.map((it, i) => {
-        const g = VS.graded[i] || {};
-        const model = g.fix || it.ja;
-        const modelReading = g.fix_reading || it.reading || "";
-        const sp = el("button", { class: "tool" }, "🔊"); sp.onclick = () => speak(model, { btn: sp });
+        const r = VS.results?.[i];
+        const sp = el("button", { class: "tool" }, "🔊"); sp.onclick = () => speak(it.ja, { btn: sp });
         const out = el("span", { class: "match" });
-        const sh = el("button", { class: "tool", onclick: () => shadowing(model, sh, out, null, modelReading) }, "🎙 다시 말하기");
-        return el("div", { class: "card q" }, el("div", { class: "note" }, it.situation_ko + " · " + it.pattern), el("div", { class: "q-t" }, `${V2[g.verdict] || "?"} ${it.ko}`),
-          el("div", { class: "note", lang: LANG }, "내 답: " + (VS.answers[i] || "(무응답)")), el("div", { class: "model", lang: LANG }, model),
-          g.why_ko ? el("div", { class: "note tip" }, g.why_ko) : null, el("div", { class: "model-tools" }, sp, sh, starBtn({ text: model, meaning_ko: it.ko, kind: "sentence" }), out));
+        const sh = el("button", { class: "tool", onclick: () => shadowing(it.ja, sh, out, null, it.reading || "") }, "🎙 다시 말하기");
+        return el("div", { class: "card q" },
+          el("div", { class: "note" }, `${it.situation_ko || ""} · ${it.pattern || ""}`),
+          el("div", { class: "q-t" }, `${r?.ok ? "⭕" : "❌"} ${it.ko}`),
+          r?.said ? el("div", { class: "note", lang: LANG }, `내 말: ${r.said} (${r.pct}%)`) : null,
+          el("div", { class: "model", lang: LANG }, it.ja),
+          el("div", { class: "model-tools" }, sp, sh, starBtn({ text: it.ja, meaning_ko: it.ko, kind: "sentence" }), out));
       }),
-      el("button", { class: "primary", onclick: () => startCombo(10) }, "10문장 더"),
+      missedIdx.length
+        ? el("button", { class: "primary", onclick: () => {
+            VS.items = missedIdx.map((i) => list[i]);
+            VS.i = 0; VS.results = {}; VS.streak = 0; renderWeak();
+          } }, `🔁 틀린 ${missedIdx.length}문장만 바로 재도전`)
+        : null,
+      el("button", { class: missedIdx.length ? "secondary" : "primary", style: "width:100%;margin-top:8px", onclick: () => startCombo(10) }, "10문장 더 연습하기"),
       el("button", { class: "secondary", style: "width:100%;margin-top:8px", onclick: () => { VS = { phase: "hub" }; renderWeak(); } }, "단어장으로"));
     return;
   }
-  if (VS.i >= list.length) {
-    put(root, el("div", { class: "card" }, thinkingEl("엄격하게 채점하는 중")));
-    api("/api/course/grade", { method: "POST", body: JSON.stringify({ items: list.map((it, i) => ({ kind: "ko2ja", prompt: it.ko, expected: it.ja, said: VS.answers[i] || "" })) }) })
-      .then((r) => { VS.graded = r.results; renderWeak(); })
-      .catch((e) => { toast(e.message); VS.graded = list.map(() => ({ verdict: "?", fix: "", why_ko: "" })); renderWeak(); });
-    return;
-  }
-  const it = list[VS.i];
-  put(root, el("div", { class: "step-name" }, `문형 × 단어 ${VS.i + 1} / ${list.length} · ${it.pattern}`),
-    el("div", { class: "stepdots" }, list.map((_, i) => el("span", { class: i < VS.i ? "ok" : i === VS.i ? "now" : "" }))),
-    el("div", { class: "task", style: "margin-left:0" }, "상황: " + it.situation_ko),
-    answerCard({ prompt: it.ko, big: true, expect: it.ja, expectReading: it.reading || "", onDone: (said, _sec, audioUrl) => {
-      VS.answers[VS.i] = said; VS.i++;
-      const sp = el("button", { class: "tool" }, "🔊"); sp.onclick = () => speak(it.ja, { btn: sp });
-      put(root, el("div", { class: "card ans" }, el("div", { class: "note" }, "모범 문장"), el("div", { class: "model", lang: LANG }, it.ja), el("div", { class: "note", lang: LANG }, "내 답: " + (said || "(무응답)")),
-        el("div", { class: "model-tools", style: "justify-content:center" }, sp, myAudioBtn(audioUrl, "🎙 내 발음"), starBtn({ text: it.ja, meaning_ko: it.ko, kind: "sentence" }))),
-        el("button", { class: "primary", onclick: () => { stopSpeak(); stopMyAudio(); renderWeak(); } }, VS.i < list.length ? "다음 문장" : "채점하기"));
-      speak(it.ja);
-    } }));
+
+  const idx = VS.i;
+  const it = list[idx];
+  const maskPref = VS.maskMode || "cloze";
+  const resolvedMask = maskPref !== "auto" ? maskPref : (idx % 3 === 0 ? "open" : idx % 3 === 1 ? "cloze" : "blind");
+  const keys = extractPatternKeys(it.pattern || "");
+  const prevRec = VS.results?.[idx];
+  const okCount = Object.values(VS.results || {}).filter((x) => x?.ok).length;
+  const pctBar = Math.round(((idx + 1) / Math.max(1, list.length)) * 100);
+
+  const goIdx = (nextI) => {
+    clearVocabAutoTimer();
+    stopSpeak(); stopMyAudio();
+    if (rec) { try { rec.abort(); } catch {} }
+    VS.i = Math.max(0, Math.min(list.length, nextI));
+    VS.listOpen = false;
+    renderWeak();
+  };
+
+  const head = el("div", { class: "blitz-head clean" },
+    el("div", { class: "blitz-top" },
+      el("div", { class: "blitz-meta" },
+        el("button", { type: "button", class: "vt-back", onclick: () => { clearVocabAutoTimer(); stopSpeak(); stopMyAudio(); if (rec) { try { rec.abort(); } catch {} } VS = { phase: "hub" }; renderWeak(); } }, "‹ 단어장"),
+        el("b", {}, `🧩 ${idx + 1} / ${list.length}`),
+        el("span", { class: "blitz-sub-cnt" }, `통과 ${okCount}`),
+        (VS.streak || 0) >= 2 ? el("span", { class: "combo" }, `🔥 ${VS.streak}`) : null),
+      el("div", { class: "blitz-right" },
+        el("button", { type: "button", class: "blitz-cnt-pill" + (VS.listOpen ? " on" : ""), onclick: () => { VS.listOpen = !VS.listOpen; renderWeak(); } }, VS.listOpen ? "닫기" : "☰ 문장"),
+        el("button", { type: "button", class: "blitz-cnt-pill", onclick: () => goIdx(list.length) }, "결과 보기"))),
+    el("div", { class: "vt-bar", style: "margin-top:6px" }, el("i", { style: `width:${Math.max(8, pctBar)}%` })));
+
+  const listDrawer = VS.listOpen
+    ? el("div", { class: "vlist", style: "margin-bottom:8px;max-height:190px;overflow-y:auto" }, list.map((x, pi) => {
+        const r = VS.results?.[pi];
+        return el("button", { type: "button", class: "vl-item" + (pi === idx ? " now" : ""), onclick: () => goIdx(pi) },
+          el("span", { class: "vl-m" }, r ? (r.ok ? "⭕" : "❌") : "·"),
+          el("b", {}, x.ko),
+          el("span", {}, x.pattern || ""));
+      }))
+    : null;
+
+  const modeBar = el("div", { class: "spk-mode-bar clean", title: "스피킹 단계 선택" }, [
+    ["auto", "✨ 자동"],
+    ["open", "🗣 보고"],
+    ["cloze", "🧩 빈칸"],
+    ["blind", "⚡ 백지"],
+  ].map(([k, t]) => el("button", {
+    type: "button",
+    class: maskPref === k ? "on" : "",
+    onclick: () => {
+      clearVocabAutoTimer(); stopSpeak(); if (rec) { try { rec.abort(); } catch {} }
+      VS.maskMode = k; setPref("comboMaskMode", k); renderWeak();
+    },
+  }, t)));
+
+  const ctxChip = it.situation_ko || it.pattern
+    ? el("div", { class: "vb-word-chip" },
+        it.pattern ? el("span", { class: "vbw-tag" }, it.pattern) : null,
+        it.situation_ko ? el("span", { class: "vbw-m" }, it.situation_ko) : null)
+    : null;
+
+  const stageLabel = `${resolvedMask === "open" ? "1단계 · 보고 말하기" : resolvedMask === "cloze" ? "2단계 · 빈칸 채우기" : "3단계 · 백지 말하기"}${prevRec ? (prevRec.ok ? " · ✓ 통과함" : " · 🔁 재도전") : ""}`;
+
+  put(root, head, listDrawer, modeBar, ctxChip,
+    speakDrillCard({
+      target: it.ja,
+      reading: it.reading || "",
+      ko: it.ko,
+      stageLabel,
+      maskMode: resolvedMask,
+      keys,
+      limit: 7,
+      cleanStage: true,
+      autoPlayAudio: resolvedMask === "open",
+      canPrev: idx > 0,
+      onPrev: () => goIdx(idx - 1),
+      onSkip: () => goIdx(idx + 1),
+      onDone: (said, sec, audioUrl) => {
+        const jg = judgeSpeech(it.ja, said, it.reading || "", 72);
+        const ok = jg.ok;
+        VS.results[idx] = { ok, said, pct: jg.pct };
+        if (ok) { addSpokenCount(1); VS.streak = (VS.streak || 0) + 1; } else { VS.streak = 0; }
+
+        const cancelAuto = () => { clearVocabAutoTimer(); autoBarWrap?.remove(); };
+        const doneSent = el("div");
+        if (ok) {
+          const dk = mountKaraoke(doneSent, it.ja, { reading: it.reading || "", keys, maskMode: "open" });
+          dk.revealAll(true);
+        }
+        const diff = !ok ? pronDiff(it.ja, said, it.reading || "") : null;
+        const sp = el("button", { type: "button", class: "tool", onclick: () => { cancelAuto(); speak(it.ja, { btn: sp }); } }, "🔊 원어민");
+        const slow = el("button", { type: "button", class: "tool", onclick: () => { cancelAuto(); speak(it.ja, { slow: true, btn: slow }); } }, "🐢 천천히");
+        const prevBtn = idx > 0 ? el("button", { type: "button", class: "secondary", onclick: () => goIdx(idx - 1) }, "‹ 이전") : null;
+        const retryBtn = el("button", { type: "button", class: "secondary", onclick: () => { cancelAuto(); stopSpeak(); stopMyAudio(); if (rec) { try { rec.abort(); } catch {} } renderWeak(); } }, "↺ 다시 말하기");
+        const nextBtn = el("button", { type: "button", class: ok ? "primary" : "secondary", style: "margin-top:0", onclick: () => goIdx(idx + 1) }, idx + 1 < list.length ? "다음 ▶" : "결과 보기 ▶");
+
+        let fixBox = null;
+        if (!ok) {
+          const fixBadge = el("div", { class: "bf-head" }, "🔥 원어민 듣고 바로 한 번 따라 말하기");
+          const fixHeard = el("div", { class: "bf-heard", lang: LANG }, "아래 버튼을 눌러 정확히 말해 보세요!");
+          const fixMic = el("button", { type: "button", class: "bf-mic" }, "🎙 바로 다시 말하기");
+          fixMic.onclick = () => {
+            if (!SR) { toast("음성 인식이 안 되는 브라우저예요."); return; }
+            if (rec) { rec.stop(); return; }
+            stopSpeak();
+            fixMic.classList.add("on");
+            fixHeard.textContent = "듣고 있어요…";
+            startRec({
+              lang: SPEECH, expect: it.ja, expectReading: it.reading || "",
+              onLive: (t) => { fixHeard.textContent = t || "듣고 있어요…"; },
+              onFinal: (t) => {
+                fixMic.classList.remove("on");
+                if (!t.trim()) { fixHeard.textContent = "잘 못 들었어요. 다시 말해 보세요."; return; }
+                const fj = judgeSpeech(it.ja, t, it.reading || "", 72);
+                if (fj.ok) {
+                  VS.results[idx] = { ok: true, said: t, pct: fj.pct };
+                  addSpokenCount(1); passFx({ vol: 0.14 });
+                  fixBadge.textContent = "✅ 즉시 교정 완료!";
+                  fixMic.textContent = "✅ 통과! 다음으로 이동 중…";
+                  fixMic.disabled = true;
+                  fixHeard.textContent = `인식: ${t}`;
+                  VS_AUTO_TIMER = setTimeout(() => goIdx(idx + 1), 750);
+                } else {
+                  fixHeard.textContent = `조금 달라요(${fj.pct}%): "${t}" — 한 번 더!`;
+                  speak(it.ja);
+                }
+              },
+            });
+          };
+          fixBox = el("div", { class: "blitz-fix-box" }, fixBadge, fixHeard, fixMic);
+        }
+
+        const autoBarWrap = ok ? el("div", { class: "vt-auto-wrap" }, el("i", { class: "vt-auto-bar" })) : null;
+        if (ok) {
+          passFx();
+          VS_AUTO_TIMER = setTimeout(() => { VS_AUTO_TIMER = null; if (VS.phase === "combo" && VS.i === idx) goIdx(idx + 1); }, 1650);
+        } else {
+          speak(it.ja);
+        }
+
+        put(root, head, listDrawer, modeBar, ctxChip,
+          el("div", { class: "card spk-card", onclick: cancelAuto },
+            autoBarWrap,
+            el("div", { class: "spk-top" },
+              el("span", { class: "spk-stage-tag" }, `${jg.pct}%${ok && sec <= 5 ? ` · ⚡${sec.toFixed(1)}초` : ""}`),
+              el("span", { class: "spk-pill " + (ok ? "ok" : "bad") }, ok ? "✓ 통과!" : "즉시 교정"),
+              starBtn({ text: it.ja, reading: it.reading || "", meaning_ko: it.ko, kind: "sentence" })),
+            ok ? el("div", { class: "spk-stage", style: "min-height:56px" }, doneSent) : diff.node,
+            LANG === "ja" && it.reading ? el("div", { class: "spk-reading" }, it.reading) : null,
+            el("div", { class: "spk-hint-row" }, el("span", { class: "spk-hint-tag" }, "Hint"), el("span", {}, it.ko)),
+            el("div", { class: "spk-compare" }, sp, slow),
+            pronSelfCheckBar(it.ja, audioUrl),
+            !ok ? el("div", { class: "note", lang: LANG, style: "text-align:center" }, "내 말(인식): " + (said || "(무응답)")) : null,
+            fixBox,
+            !ok && said ? altCard(it.ja, said, it.ko, (v) => {
+              if (v !== "ok_alt") return;
+              VS.results[idx] = { ok: true, said, pct: 90 };
+              addSpokenCount(1); passFx({ vol: 0.12 });
+            }) : null,
+            el("div", { class: "row-btns", style: "margin-top:12px" }, prevBtn, retryBtn, nextBtn)));
+      },
+    }));
 }
 
 let weakFilter = "all";
