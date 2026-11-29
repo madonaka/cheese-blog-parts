@@ -2697,14 +2697,54 @@ function mountKaraoke(hostEl, text, { reading = "", keys = [], maskMode = "open"
     return { cov, done };
   }
 
+  let hintStep = 0;
+  let flashTimer = null;
+
+  function flashFull(ms = 950) {
+    clearTimeout(flashTimer);
+    const prevMode = curMode;
+    const savedRevealed = blankGroups.map((g) => g.revealed);
+    curMode = "open";
+    render();
+    hostEl.classList.remove("open");
+    hostEl.classList.add("spk-flash");
+    flashTimer = setTimeout(() => {
+      flashTimer = null;
+      hostEl.classList.remove("spk-flash");
+      curMode = prevMode;
+      render();
+      if (curMode === "cloze") {
+        blankGroups.forEach((g, idx) => { if (savedRevealed[idx]) openBlank(g); });
+      }
+    }, ms);
+  }
+
   function peekHint() {
-    if (curMode === "blind") { curMode = "cloze"; render(); return; }
-    const g = blankGroups.find((x) => !x.revealed && !x.peeked) || blankGroups.find((x) => !x.revealed);
-    if (g) { g.node.click(); return; }
-    speak(src);
+    hintStep++;
+    // 1단계: 전체 문장을 1초 이내(950ms) 번쩍 보여주고 사라지는 플래시 힌트 (작업기억 인출!)
+    if (hintStep === 1) {
+      flashFull(950);
+      return "flash";
+    }
+    // 2단계: 뼈대 힌트 (백지→빈칸 뼈대 전환 / 빈칸→첫 글자 대신 빈칸 어절 통째 공개!)
+    if (curMode === "blind") {
+      curMode = "cloze";
+      render();
+      return "cloze";
+    }
+    const g = blankGroups.find((x) => !x.revealed);
+    if (g && hintStep === 2) {
+      openBlank(g);
+      return "word";
+    }
+    // 3단계: 그래도 막히면 전체 문장 고정 공개
+    revealAll(false);
+    return "all";
   }
 
   function revealAll(isPass = false) {
+    clearTimeout(flashTimer);
+    hostEl.classList.remove("spk-flash");
     if (curMode === "blind") { curMode = "open"; render(); }
     blankGroups.forEach(openBlank);
     pieces.forEach((p) => { if (p.node && p.isWord) p.node.classList.add("hit"); });
@@ -2713,12 +2753,22 @@ function mountKaraoke(hostEl, text, { reading = "", keys = [], maskMode = "open"
   }
 
   function reset() {
+    clearTimeout(flashTimer);
+    hintStep = 0;
+    hostEl.classList.remove("spk-flash");
     curMode = maskMode;
     render();
   }
 
+  function setMode(m) {
+    clearTimeout(flashTimer);
+    hostEl.classList.remove("spk-flash");
+    curMode = m;
+    render();
+  }
+
   render();
-  return { update, peekHint, revealAll, reset, getMode: () => curMode };
+  return { update, peekHint, flashFull, setMode, revealAll, reset, getMode: () => curMode };
 }
 
 // 스픽 스타일 실시간 스피킹 드릴 카드 (3단계 가림 + 실시간 파란 카라오케 + 시안 일치 클린 레이아웃 + 녹음 취소/재시도)
@@ -2860,19 +2910,54 @@ function speakDrillCard({ target, reading = "", ko = "", stageLabel = "", maskMo
       maskMode === "open" && LANG === "ja" && reading ? el("div", { class: "spk-reading" }, reading) : null,
       ko ? el("div", { class: "spk-hint-row", style: "margin-top:8px" }, el("span", { class: "spk-hint-tag" }, "Hint"), el("span", {}, ko)) : null);
     if (isBlind) openStage.hidden = true;
+    let blindHintStep = 0;
+    let blindFlashTimer = null;
     const cleanHintB = el("button", {
       type: "button",
       class: "spk-sub-btn",
-      title: "힌트 보기",
+      title: "스마트 힌트 (1번: 1초 전체 플래시 · 2번: 빈칸 뼈대 · 3번: 전체 보기)",
       onclick: () => {
+        if (maskMode === "open") {
+          speak(target, { slow: true, btn: slowB });
+          return;
+        }
+        onPeekHint?.();
         if (isBlind) {
-          peeked = !peeked;
-          openStage.hidden = !peeked;
-          blindStage.hidden = peeked;
-          if (peeked) { kar.revealAll(false); onPeekHint?.(); }
+          blindHintStep++;
+          clearTimeout(blindFlashTimer);
+          if (blindHintStep === 1) {
+            // 1회 탭: 전체 문장 0.95초 플래시 후 자동 복귀!
+            blindStage.hidden = true;
+            openStage.hidden = false;
+            kar.revealAll(false);
+            sentHost.classList.add("spk-flash");
+            toast("⚡ 1초 플래시! 잔상으로 바로 말해 보세요");
+            blindFlashTimer = setTimeout(() => {
+              sentHost.classList.remove("spk-flash");
+              kar.reset();
+              openStage.hidden = true;
+              blindStage.hidden = false;
+            }, 950);
+          } else if (blindHintStep === 2) {
+            // 2회 탭: 빈칸 뼈대(cloze) 고정 제공
+            blindStage.hidden = true;
+            openStage.hidden = false;
+            sentHost.classList.remove("spk-flash");
+            kar.setMode("cloze");
+            toast("🧩 빈칸 뼈대 힌트! 한 번 더 누르면 전체 공개");
+          } else {
+            // 3회 탭: 전체 고정 공개
+            blindStage.hidden = true;
+            openStage.hidden = false;
+            sentHost.classList.remove("spk-flash");
+            kar.revealAll(false);
+            toast("👀 전체 문장을 보고 따라 말해 보세요");
+          }
         } else {
-          kar.peekHint();
-          onPeekHint?.();
+          const kind = kar.peekHint();
+          if (kind === "flash") toast("⚡ 1초 플래시! 잔상으로 바로 말해 보세요");
+          else if (kind === "word") toast("🧩 핵심 어절 공개! 한 번 더 누르면 전체 공개");
+          else if (kind === "all") toast("👀 전체 문장을 보고 따라 말해 보세요");
         }
       },
     }, "💡");
@@ -2882,14 +2967,15 @@ function speakDrillCard({ target, reading = "", ko = "", stageLabel = "", maskMo
       onclick: () => { if (recording) cancelRec(); typeRow.hidden = !typeRow.hidden; if (!typeRow.hidden) typed.focus(); },
     }, "⌨️ 직접 입력");
 
+    const liveSlot = el("div", { class: "spkc-live-slot" }, heardEl, recBar);
     return el("div", { class: "card spk-card spkc-card" },
       el("div", { class: "spkc-star" }, starBtn({ text: target, reading, meaning_ko: ko, kind: "sentence" })),
-      el("div", { class: "spkc-center" },
+      el("div", { class: "spkc-prompt-zone" },
         stageLabel ? el("span", { class: `spkc-badge ${stageCls}` }, stageLabel) : null,
         isBlind ? blindStage : null,
-        openStage,
-        heardEl,
-        recBar,
+        openStage),
+      el("div", { class: "spkc-controls" },
+        liveSlot,
         el("div", { class: "spk-dock spkc-dock" }, listenB, slowB, micB, cleanHintB),
         typeRow,
         el("div", { class: "spkc-sub-links" },
@@ -3649,7 +3735,8 @@ function stepPattern(body) {
       sentBox,
       el("div", { class: "spk-hint-row", style: "margin:0" },
         el("span", { class: "spk-hint-tag" }, "뜻"),
-        el("span", {}, cur.ko)),
+        el("span", {}, cur.ko))),
+    el("div", { class: "pat-focus-bottom" },
       out,
       el("div", { class: "pat-focus-dock" }, sp, slow, sh)),
     el("div", { class: "vt-card-nav" },
@@ -3935,6 +4022,7 @@ function stepCourseBlitz(body) {
         el("span", { class: "blitz-sub-cnt" }, `통과 ${B.passed}${B.wrong.length ? ` · 약점 ${new Set(B.wrong).size}` : ""}`),
         B.streak >= 2 ? el("span", { class: "combo" }, `🔥 ${B.streak}`) : null),
       el("div", { class: "blitz-right" },
+        B.mode === "main" && B.i >= 8 ? el("button", { type: "button", class: "blitz-cnt-pill", onclick: () => { if (confirm(`${B.i}문장까지 한 결과로 집중 스피킹을 마칠까요?`)) { B.done = true; saveCR(); renderCourse(); } } }, "결과 보기") : null,
         B.mode === "main" ? el("button", { type: "button", class: "blitz-cnt-pill", title: "목표 턴 수 변경 (15/18/30/45)", onclick: cycleTarget }, `${B.target}턴 ▾`) : null)));
 
   const modeBar = el("div", { class: "spk-mode-bar clean", title: "스피킹 가림 방식" }, [
@@ -4045,6 +4133,7 @@ function stepCourseBlitz(body) {
           fixBox = el("div", { class: "blitz-fix-box" }, fixBadge, fixHeard, fixMic);
         }
 
+        body.className = "";
         put(body, head, modeBar,
           el("div", { class: "card spk-card" },
             el("div", { class: "spk-top" },
@@ -4071,10 +4160,7 @@ function stepCourseBlitz(body) {
         if (!ok) speak(it.ja); else passFx();
       },
     }),
-    bottomNav,
-    B.mode === "main" && B.i >= 8
-      ? el("button", { class: "ghost-btn", style: "width:100%;margin-top:6px;font-size:12px", onclick: () => { if (confirm(`${B.i}문장까지 한 결과로 집중 스피킹을 마칠까요?`)) { B.done = true; saveCR(); renderCourse(); } } }, `여기까지(${B.i}문장) 마치고 결과 보기`)
-      : null);
+    bottomNav);
 }
 
 async function gradeNow(body, items) {
@@ -4906,7 +4992,7 @@ function stepQa(body) {
         const retryBtn = el("button", { class: "secondary", onclick: () => { stopSpeak(); stopMyAudio(); CR.qaPhase = "answer"; saveCR(); renderCourse(); } }, "↺ 다시 대답");
         const nextBtn = el("button", { class: "primary", style: "margin-top:0", onclick: () => { stopSpeak(); stopMyAudio(); CR.i++; CR.qaPhase = "ask"; saveCR(); renderCourse(); } }, CR.i + 1 < list.length ? "다음 질문 ▶" : "오늘 정리 보기 ▶");
 
-        body.className = "step-fill-body";
+        body.className = "";
         put(body,
           cfReact.el,
           el("div", { class: "card spk-card qa-react-card" },
@@ -6129,17 +6215,20 @@ function vocabTestRun(root) {
   const spBtn = el("button", { type: "button", class: "vt-chip-audio", onclick: () => speak(vc.w, { btn: spBtn }) }, "🔊 듣기");
   const slowBtn = el("button", { type: "button", class: "vt-chip-audio", onclick: () => speak(vc.w, { slow: true, btn: slowBtn }) }, "🐢 느리게");
 
+  const flashBox = el("div", { class: "vt-flash-box", hidden: true });
   const promptNodes = isMeaningQ
     ? [
         el("div", { class: "vt-word-hero", lang: LANG }, vc.w),
         (VS.hintOn || res) && vc.r ? el("div", { class: "vt-rd", lang: LANG }, vc.r) : null,
         el("div", { class: "vt-audio-row" }, spBtn, slowBtn),
+        flashBox,
         VS.hintOn && !res && vc.ex ? el("div", { class: "vt-hint-box", lang: LANG }, `💡 문맥: ${vc.ex}`) : null,
       ]
     : [
         el("div", { class: "vt-ko-hero" }, vc.m || "(뜻 없음)"),
+        flashBox,
         VS.hintOn && !res
-          ? el("div", { class: "vt-hint-box", lang: LANG }, `💡 시작: ${vc.w.slice(0, 2)}…${vc.r ? ` (${vc.r.slice(0, 3)}…)` : ""}${maskedEx ? ` · ${maskedEx}` : ""}`)
+          ? el("div", { class: "vt-hint-box", lang: LANG }, maskedEx ? `💡 문맥: ${maskedEx}` : `💡 ${vc.w.length}글자${vc.r ? ` · 읽기 ${vc.r.length}자` : ""}`)
           : !res ? el("div", { class: "vt-tap-hint" }, `${LNAME}로 말하거나 아래 입력창에 적어 보세요`) : null,
       ];
 
@@ -6218,11 +6307,23 @@ function vocabTestRun(root) {
       });
     };
 
+    let vtFlashTimer = null;
     const hintBtn = el("button", {
       type: "button",
       class: "vt-side-btn" + (VS.hintOn ? " on" : ""),
-      onclick: () => { VS.hintOn = true; renderWeak(); },
-    }, "💡 힌트");
+      onclick: () => {
+        // 전체 정답을 0.95초간 번쩍(Flash) 보여준 뒤 숨기고 문맥 힌트 유지!
+        clearTimeout(vtFlashTimer);
+        flashBox.replaceChildren(
+          el("span", { class: "vt-flash-tag" }, "⚡ 1초 플래시"),
+          el("b", { lang: isMeaningQ ? "ko" : LANG }, isMeaningQ ? (vc.m || "(뜻 없음)") : `${vc.w}${vc.r && vc.r !== vc.w ? ` (${vc.r})` : ""}`));
+        flashBox.hidden = false;
+        vtFlashTimer = setTimeout(() => {
+          flashBox.hidden = true;
+          if (!VS.hintOn) { VS.hintOn = true; renderWeak(); }
+        }, 950);
+      },
+    }, "💡 1초 힌트");
 
     dock = el("div", { class: "vt-dock" },
       liveEl,
