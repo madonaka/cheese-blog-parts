@@ -2805,7 +2805,7 @@ function coachVideoFrame({ coach = activeCoach(), mood = "ask", subJa = "", subK
       } }, subHidden ? "자막 보기" : "자막 숨김")
     : null;
   const replayBtn = onReplay
-    ? el("button", { type: "button", class: "vp-btn", onclick: (e) => { e.stopPropagation(); onReplay(); } }, "🔊 다시 듣기")
+    ? el("button", { type: "button", class: "vp-btn", onclick: (e) => { e.stopPropagation(); onReplay(); } }, "🔊 듣기")
     : null;
   const switchBtn = el("button", { type: "button", class: "vp-btn", title: "코치 바꾸기", onclick: (e) => {
     e.stopPropagation();
@@ -2815,7 +2815,7 @@ function coachVideoFrame({ coach = activeCoach(), mood = "ask", subJa = "", subK
     nameEl.textContent = `${next.name} · ${next.role}`;
     statusTxt.textContent = moodText(curMood, curAnim);
     onSwitchCoach?.(next);
-  } }, modeVar === "call" ? "🔄 코치" : "🔄");
+  } }, "🔄");
 
   let curMood = mood, curAnim = "";
   const stateCls = (m, anim) => {
@@ -3476,8 +3476,8 @@ function speakDrillCard({ target, reading = "", ko = "", stageLabel = "", maskMo
           cleanTypeBtn,
           el("button", { type: "button", class: "spkc-foot-link", onclick: () => skipB.click() }, "모르겠어요 · 정답 보기"))),
       (onPrev || onSkip) ? el("div", { class: "vt-card-nav" },
-        el("button", { type: "button", disabled: !canPrev, onclick: () => { if (recording) cancelRec(); onPrev?.(); } }, "‹ 이전 문장"),
-        el("button", { type: "button", onclick: () => { if (recording) cancelRec(); onSkip?.(); } }, "건너뛰기 · 다음 ›")) : null);
+        el("button", { type: "button", disabled: !canPrev, onclick: () => { if (recording) cancelRec(); onPrev?.(); } }, "‹ 이전"),
+        el("button", { type: "button", onclick: () => { if (recording) cancelRec(); onSkip?.(); } }, "건너뛰기 ›")) : null);
   }
 
   return el("div", { class: "card spk-card" },
@@ -4522,8 +4522,8 @@ function stepLecture(body) {
     scriptHost,
     el("div", { class: "lec-ctrl sticky-bar" }, prevSlideB, playBtn, nextSlideB),
     el("div", { class: "row-btns", style: "margin-top:8px" },
-      el("button", { class: "secondary", onclick: () => { stopLecture(); stopSpeak(); fetchLecture(true); } }, "🔄 직강 새로 만들기"),
-      el("button", { class: "secondary", onclick: nextStep }, "직강 건너뛰고 표현·단어 →")));
+      el("button", { class: "secondary", onclick: () => { stopLecture(); stopSpeak(); fetchLecture(true); } }, "🔄 새로 만들기"),
+      el("button", { class: "secondary", onclick: nextStep }, "표현·단어로 →")));
 
   renderSlide(false);
 }
@@ -4873,7 +4873,7 @@ function stepPattern(body) {
       ja: e.example_ja,
       ko: e.example_ko || e.meaning_ko,
       reading: "",
-      badge: `✨ 표현: ${e.emoji ? e.emoji + " " : ""}${e.ja} (${e.meaning_ko})`,
+      badge: `✨ ${e.emoji ? e.emoji + " " : ""}${e.ja}`,
     });
   }
   // 오늘 필수 단어가 들어간 drills 문장도 최대 4개 합류시켜 3단계부터 다양한 어휘를 입으로 연습
@@ -4888,7 +4888,7 @@ function stepPattern(body) {
       ja: d.ja,
       ko: d.ko,
       reading: d.reading || "",
-      badge: `🏷 필수 단어: ${mw.emoji ? mw.emoji + " " : ""}${mw.ja} (${mw.meaning_ko})`,
+      badge: `🏷 ${mw.emoji ? mw.emoji + " " : ""}${mw.ja}`,
     });
     wordAdded++;
   }
@@ -5005,9 +5005,7 @@ function stepPattern(body) {
   const ROLE_TAGS = ["🔵 누가·시작", "🟢 핵심 동작", "🟠 대상·내용", "⚪ 꼬리·상황"];
   let centerBody = [
     sentBox,
-    hasEnTools ? el("div", { class: "en-chunk-strip" }, enChunks.map((ch, ci) =>
-      el("button", { type: "button", class: `en-chk-pill r${ci % 4}`, lang: "en", title: "눌러서 이 덩어리만 듣기", onclick: () => speak(ch, { slow: true }) }, ch))) : null,
-    enFnd && cur.reading ? el("div", { class: "en-sound-tip" }, `👂 연음·소리: ${cur.reading}`) : null,
+    enFnd && cur.reading ? el("div", { class: "en-sound-tip" }, `👂 ${cur.reading}`) : null,
     el("div", { class: "spk-hint-row", style: "margin:0" },
       el("span", { class: "spk-hint-tag" }, "뜻"),
       el("span", {}, cur.ko)),
@@ -5130,20 +5128,22 @@ function stepPattern(body) {
     el("div", { class: "pat-focus-top" },
       el("span", { class: "pat-slot-badge", style: "margin:0" }, cur.badge),
       el("div", { style: "display:flex;align-items:center;gap:6px;flex:none" },
-        el("span", { class: "vt-stat-pill" + (doneCnt === deck.length ? " ok" : "") }, `${idx + 1}/${deck.length} · 완료 ${doneCnt}`),
+        el("span", { class: "vt-stat-pill" + (doneCnt === deck.length ? " ok" : "") }, `${idx + 1}/${deck.length}`),
         starBtn({ text: cur.ja, reading: cur.reading, meaning_ko: cur.ko, kind: "sentence" }))),
     enModeBar,
     el("div", { class: "pat-focus-center" }, ...centerBody),
     el("div", { class: "pat-focus-bottom" },
-      el("div", { class: "spkc-live-slot" }, out, patRecSlot),
+      el("div", { class: "spkc-live-slot compact" }, out, patRecSlot),
       el("div", { class: "pat-focus-dock" }, sp, slow, sh)),
     el("div", { class: "vt-card-nav" },
-      el("button", { type: "button", disabled: idx <= 0, onclick: () => goCard(idx - 1) }, "‹ 이전 문장"),
-      el("div", { class: "pat-mini-dots" }, deck.map((_, di) => el("i", {
-        class: di === idx ? "now" : CR.patDone[di] ? "ok" : "",
-        onclick: () => goCard(di),
-      }))),
-      el("button", { type: "button", onclick: () => (idx < deck.length - 1 ? goCard(idx + 1) : nextStep()) }, idx < deck.length - 1 ? "다음 문장 ›" : "집중 스피킹 ›")));
+      el("button", { type: "button", disabled: idx <= 0, onclick: () => goCard(idx - 1) }, "‹ 이전"),
+      deck.length <= 8
+        ? el("div", { class: "pat-mini-dots" }, deck.map((_, di) => el("i", {
+            class: di === idx ? "now" : CR.patDone[di] ? "ok" : "",
+            onclick: () => goCard(di),
+          })))
+        : el("span", { class: "pat-nav-cnt" }, `${idx + 1} / ${deck.length} · 완료 ${doneCnt}`),
+      el("button", { type: "button", onclick: () => (idx < deck.length - 1 ? goCard(idx + 1) : nextStep()) }, idx < deck.length - 1 ? "다음 ›" : "스피킹 ›")));
 
   body.className = "step-fill-body";
   put(body,
@@ -5151,7 +5151,7 @@ function stepPattern(body) {
     focusCard,
     el("div", { class: "row-btns step-bottom-bar" },
       el("button", { class: "secondary", onclick: prevStep }, LANG === "en" ? "← 핵심 레슨" : "← 표현·단어"),
-      el("button", { class: "primary", style: "margin-top:0", onclick: nextStep }, "다음: ⚡ 집중 스피킹 ▶")));
+      el("button", { class: "primary", style: "margin-top:0", onclick: nextStep }, "⚡ 집중 스피킹 ▶")));
 
   // 패턴 연습 문장 진입 시 원어민 정석 발음을 먼저 자동으로 들려주고 따라 말하도록 유도 (어순 조립 모드 제외)
   if (patMode !== "chunk") {
@@ -5159,7 +5159,7 @@ function stepPattern(body) {
     const speakTarget = activeSpeakText;
     setTimeout(() => {
       if (currentView === "course" && !COURSE_AWAY && CR && stepsOf()[CR.step]?.[0] === "pattern" && CR.i === curIdx && !rec) {
-        speak(speakTarget, { slow: enFnd, btn: sp });
+        speak(speakTarget, { slow: false, btn: sp });
       }
     }, 220);
   }
@@ -6267,8 +6267,8 @@ function stepQa(body) {
       put(body,
         el("div", { class: "err-msg", style: "margin-left:0" }, CR_QA_ERR),
         el("div", { class: "row-btns" },
-          el("button", { class: "primary", style: "margin-top:0", onclick: fetchQaNow }, "🔄 실전 질문 다시 불러오기"),
-          el("button", { class: "secondary", onclick: nextStep }, "미니 회화로 이동 →")));
+          el("button", { class: "primary", style: "margin-top:0", onclick: fetchQaNow }, "🔄 다시 불러오기"),
+          el("button", { class: "secondary", onclick: nextStep }, "미니 회화로 →")));
       return;
     }
     put(body, el("div", { class: "card" }, thinkingEl("원어민 코치가 오늘 상황에 맞는 1:1 실전 질문을 준비하는 중… (5~8초)")));
@@ -6336,11 +6336,11 @@ function stepQa(body) {
 
   const enFnd = isEnFoundation();
 
-  // ---------- 화면 1: 원어민 질문 듣기 (스크롤 없이 1화면 집중!) ----------
+  // ---------- 화면 1: 원어민 질문 듣기 (모바일 1화면 최적화 — 군더더기 제거 & 글자 잘림 ZERO!) ----------
   if (phase === "ask") {
-    const askAgain = (fast = false) => {
+    const askAgain = (slowMode = false) => {
       cf.setMood("ask", "speaking");
-      speak(q.q_ja, { slow: enFnd && !fast, onEnd: () => cf.setMood("listen", "") });
+      speak(q.q_ja, { slow: slowMode, onEnd: () => cf.setMood("listen", "") });
     };
     const cf = coachVideoFrame({
       coach,
@@ -6366,22 +6366,13 @@ function stepQa(body) {
         onclick: () => goQaIdx(qi),
       }))));
 
-    // 영어 입문·기초 전용: 질문 첫 2단어 신호 + 앞에서부터 청크 끊어 듣기
+    // 영어 입문·기초 전용: 핵심 첫 2단어 신호만 1줄 슬림 배지로 표시 (중복 청크 알약 제거!)
     const qCue = enFnd ? enQuestionCue(q.q_ja) : null;
-    const qChunks = enFnd ? splitEnChunks(q.q_ja) : [];
-    const enCueBox = enFnd && (qCue || qChunks.length >= 2)
+    const enCueBox = qCue
       ? el("div", { class: "en-qa-cue" },
-          qCue ? el("div", { class: "eqc-top" },
-            el("span", { class: "eqc-head", lang: "en" }, `🎯 "${qCue.head} ~?"`),
-            el("span", { class: "eqc-tip" }, `${qCue.tip} · 짝꿍: ${qCue.pair}`)) : null,
-          qChunks.length >= 2 ? el("div", { class: "en-chunk-strip", style: "margin:4px 0 0" },
-            qChunks.map((ch, ci) => el("button", {
-              type: "button",
-              class: `en-chk-pill r${ci % 4}`,
-              lang: "en",
-              title: "앞에서부터 끊어 듣기",
-              onclick: () => speak(ch, { slow: true }),
-            }, ch))) : null)
+          el("div", { class: "eqc-top" },
+            el("span", { class: "eqc-head", lang: "en" }, `🎯 ${qCue.head} ~?`),
+            el("span", { class: "eqc-tip" }, `${qCue.tip} (${qCue.pair})`)))
       : null;
 
     body.className = "step-fill-body";
@@ -6389,43 +6380,42 @@ function stepQa(body) {
       qaTop,
       el("div", { class: "qa-ask-stage" },
         cf.el,
-        LANG === "en" ? el("div", { class: "tap-word-tip" }, "💡 위 질문에서 모르는 영어 단어를 톡 누르면 바로 뜻·발음이 떠요") : null,
         enCueBox,
         el("div", { class: "qa-ask-hint" },
           el("span", { class: "spk-hint-tag" }, "답변 힌트"),
-          el("span", {}, q.hint_ko || "질문을 잘 듣고 아래 버튼을 눌러 대답해 보세요"))),
-      el("div", { class: "row-btns step-bottom-bar" },
-        el("button", { class: "secondary", onclick: () => askAgain(false) }, enFnd ? "🐢 천천히 듣기" : "🔊 다시 듣기"),
-        enFnd ? el("button", { class: "secondary", onclick: () => askAgain(true) }, "🔊 원속도") : null,
-        el("button", { class: "primary", style: "margin-top:0", onclick: () => { stopSpeak(); CR.qaPhase = "answer"; saveCR(); renderCourse(); } }, "🎙 대답하기 ▶")));
+          el("span", {}, q.hint_ko || "질문을 잘 듣고 대답해 보세요"))),
+      el("div", { class: "row-btns step-bottom-bar qa-ask-bar" },
+        el("button", { class: "secondary qa-sm-btn", onclick: () => askAgain(true) }, "🐢 느리게"),
+        el("button", { class: "secondary qa-sm-btn", onclick: () => askAgain(false) }, "🔊 다시"),
+        el("button", { class: "primary qa-go-btn", style: "margin-top:0", onclick: () => { stopSpeak(); CR.qaPhase = "answer"; saveCR(); renderCourse(); } }, "🎙 대답하기 ▶")));
     return;
   }
 
-  // ---------- 화면 2: 내 대답 화면 (상단 1줄 질문 리마인더 + 1화면 집중 스피킹 카드!) ----------
+  // ---------- 화면 2: 내 대답 화면 (질문 전체 표시 + 군더더기 제거 + 1화면 집중 스피킹!) ----------
   const maskPref = getPref("qaMaskMode", "cloze");
   const qStrip = el("div", { class: "qa-q-strip" },
     el("button", { type: "button", class: "qa-q-back", onclick: () => { stopSpeak(); if (rec) { try { rec.abort(); } catch {} } CR.qaPhase = "ask"; saveCR(); renderCourse(); } }, "‹ 질문"),
-    el("button", { type: "button", class: "qa-q-txt", onclick: () => speak(q.q_ja, { slow: enFnd }) },
+    el("button", { type: "button", class: "qa-q-txt", onclick: () => speak(q.q_ja, { slow: false }) },
       el("b", { lang: LANG }, q.q_ja),
       q.q_ko ? el("span", {}, q.q_ko) : null),
-    el("button", { type: "button", class: "vl-sp", title: "질문 다시 듣기", onclick: () => speak(q.q_ja, { slow: enFnd }) }, "🔊"));
+    el("button", { type: "button", class: "vl-sp", title: "질문 다시 듣기", onclick: () => speak(q.q_ja, { slow: false }) }, "🔊"));
 
   const modeBar = el("div", { class: "spk-mode-bar clean qa-mode-3", title: "답변 유도 방식" }, [
-    ["open", "🗣 보고 대답"],
-    ["cloze", "🧩 빈칸 채워 대답"],
-    ["blind", "⚡ 백지 자유 대답"],
+    ["open", "🗣 보고 말하기"],
+    ["cloze", "🧩 빈칸 채우기"],
+    ["blind", "⚡ 백지 대답"],
   ].map(([k, t]) => el("button", { type: "button", class: maskPref === k ? "on" : "", onclick: () => { setPref("qaMaskMode", k); renderCourse(); } }, t)));
 
-  // 영어 입문·기초 전용: 백지 공포 방지 답변 시작 뼈대 칩
+  // 영어 입문·기초 전용: 백지 공포 방지 답변 시작 뼈대 칩 (1줄 가로 스크롤로 세로 절약)
   const starterRow = enFnd
     ? el("div", { class: "en-starter-row" },
-        el("span", { class: "esr-lb" }, "🛟 답변 뼈대"),
+        el("span", { class: "esr-lb" }, "🛟 뼈대"),
         ...enStarterChips(q.q_ja, q.model_ja).map((st) => el("button", {
           type: "button",
           class: "esr-chip",
           lang: "en",
           title: "눌러서 발음 들어 보기",
-          onclick: () => speak(st.replace(/\.+$/, "").trim(), { slow: true }),
+          onclick: () => speak(st.replace(/\.+$/, "").trim(), { slow: false }),
         }, st)))
     : null;
 
@@ -6476,7 +6466,7 @@ function stepQa(body) {
         }
         const sp = el("button", { class: "tool" }, "🔊 모범 답변"); sp.onclick = () => speak(q.model_ja, { btn: sp });
         const retryBtn = el("button", { class: "secondary", onclick: () => { stopSpeak(); stopMyAudio(); CR.qaPhase = "answer"; saveCR(); renderCourse(); } }, "↺ 다시 대답");
-        const nextBtn = el("button", { class: "primary", style: "margin-top:0", onclick: () => { stopSpeak(); stopMyAudio(); CR.i++; CR.qaPhase = "ask"; saveCR(); renderCourse(); } }, CR.i + 1 < list.length ? "다음 질문 ▶" : "오늘 정리 보기 ▶");
+        const nextBtn = el("button", { class: "primary", style: "margin-top:0", onclick: () => { stopSpeak(); stopMyAudio(); CR.i++; CR.qaPhase = "ask"; saveCR(); renderCourse(); } }, CR.i + 1 < list.length ? "다음 질문 ▶" : "오늘 정리 ▶");
 
         body.className = "";
         put(body,
@@ -6501,10 +6491,7 @@ function stepQa(body) {
             }) : null),
           el("div", { class: "row-btns step-bottom-bar" }, retryBtn, nextBtn));
       },
-    }),
-    el("div", { class: "row-btns step-bottom-bar" },
-      el("button", { class: "secondary", onclick: () => { stopSpeak(); if (rec) { try { rec.abort(); } catch {} } CR.qaPhase = "ask"; saveCR(); renderCourse(); } }, "← 질문 다시 보기"),
-      el("button", { class: "secondary", onclick: () => { stopSpeak(); nextStep(); } }, "Q&A 건너뛰기 →")));
+    }));
 }
 
 function stepTalk(body) {
