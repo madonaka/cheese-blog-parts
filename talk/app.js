@@ -176,18 +176,66 @@ async function load() {
   renderTop();
   renderHome();
   if (S.current) { renderLesson(); }
-  api("/api/vocab/state", { method: "POST", body: "{}" }).then((x) => { VB = x; SAVED = new Set(x.saved.map((i) => i.w)); }).catch(() => {});
+  api("/api/vocab/state", { method: "POST", body: "{}" }).then((x) => {
+    VB = x;
+    SAVED = new Set((x.saved || []).map((i) => i.w));
+    SAVED_IDS = new Map((x.saved || []).map((i) => [i.w, i.id]));
+  }).catch(() => {});
 }
-let VB = null;            // 단어장 상태
-let SAVED = new Set();    // 저장한 말
-// ⭐ 저장 단추: 어디서든 낱말·문장을 단어장에 담는다
+let VB = null;               // 단어장 상태
+let SAVED = new Set();       // 저장한 말
+let SAVED_IDS = new Map();   // 저장한 말 -> 서버 id 매핑
+function syncStarButtons(key, isOn) {
+  document.querySelectorAll("button.star").forEach((btn) => {
+    if (btn.dataset.starKey !== key) return;
+    btn.textContent = isOn ? "⭐" : "☆";
+    btn.classList.toggle("on", isOn);
+    btn.title = isOn ? "단어장 저장 해제" : "단어장에 저장";
+  });
+}
+// ⭐ 저장 토글 단추: 누르면 단어장에 담고, 다시 누르면 저장 해제
 function starBtn({ text, reading = "", meaning_ko = "", kind = "word", ex_ja = "", ex_ko = "" }) {
-  const on = () => SAVED.has(text);
-  const b = el("button", { class: "mini star" + (on() ? " on" : ""), title: "단어장에 저장" }, on() ? "⭐" : "☆");
+  const key = String(text || "").trim();
+  const on = () => SAVED.has(key);
+  const b = el("button", { class: "mini star" + (on() ? " on" : ""), title: on() ? "단어장 저장 해제" : "단어장에 저장" }, on() ? "⭐" : "☆");
+  b.dataset.starKey = key;
   b.onclick = async (e) => {
     e.stopPropagation();
-    if (on()) { toast("이미 저장했어요"); return; }
-    try { const r = await api("/api/vocab/save", { method: "POST", body: JSON.stringify({ text, reading, meaning_ko, kind, ex_ja, ex_ko }) }); SAVED.add(text); if (VB) VB.vocab = r.vocab; b.textContent = "⭐"; b.classList.add("on"); toast("단어장에 저장했어요"); } catch (er) { toast(er.message); }
+    if (!key || b.disabled) return;
+    b.disabled = true;
+    try {
+      if (on()) {
+        let id = SAVED_IDS.get(key) || VB?.saved?.find((i) => i.w === key)?.id || "";
+        if (!id) {
+          const st = await api("/api/vocab/state", { method: "POST", body: "{}" });
+          VB = st;
+          SAVED = new Set((st.saved || []).map((i) => i.w));
+          SAVED_IDS = new Map((st.saved || []).map((i) => [i.w, i.id]));
+          id = SAVED_IDS.get(key) || "";
+        }
+        const r = await api("/api/vocab/unsave", { method: "POST", body: JSON.stringify({ id, text: key }) });
+        SAVED.delete(key);
+        SAVED_IDS.delete(key);
+        if (VB) {
+          VB.vocab = r.vocab;
+          if (Array.isArray(VB.saved)) VB.saved = VB.saved.filter((i) => i.w !== key && (!id || i.id !== id));
+        }
+        syncStarButtons(key, false);
+        toast("단어장 저장을 해제했어요");
+      } else {
+        const r = await api("/api/vocab/save", { method: "POST", body: JSON.stringify({ text: key, reading, meaning_ko, kind, ex_ja, ex_ko }) });
+        const savedW = r.item?.w || key;
+        SAVED.add(savedW);
+        if (r.item?.id) SAVED_IDS.set(savedW, r.item.id);
+        if (VB) {
+          VB.vocab = r.vocab;
+          if (Array.isArray(VB.saved) && r.item?.id && !VB.saved.some((i) => i.w === savedW)) VB.saved.unshift(r.item);
+        }
+        syncStarButtons(key, true);
+        toast("단어장에 저장했어요");
+      }
+    } catch (er) { toast(er.message); }
+    finally { b.disabled = false; }
   };
   return b;
 }
@@ -211,7 +259,14 @@ function showPickChip() {
     b.disabled = true; b.textContent = "뜻 찾는 중…";
     try {
       const r = await api("/api/vocab/save", { method: "POST", body: JSON.stringify({ text, kind: "word", context }) });
-      SAVED.add(r.item?.w || text); if (VB) VB.vocab = r.vocab;
+      const savedW = r.item?.w || text;
+      SAVED.add(savedW);
+      if (r.item?.id) SAVED_IDS.set(savedW, r.item.id);
+      if (VB) {
+        VB.vocab = r.vocab;
+        if (Array.isArray(VB.saved) && r.item?.id && !VB.saved.some((i) => i.w === savedW)) VB.saved.unshift(r.item);
+      }
+      syncStarButtons(savedW, true);
       toast(`⭐ ${r.item?.w || text}${r.item?.r && r.item.r !== r.item.w ? ` (${r.item.r})` : ""} · ${r.item?.m || ""}`);
       getSelection()?.removeAllRanges();
     } catch (er) { toast(er.message); }
@@ -225,6 +280,192 @@ function showPickChip() {
 let pickT = null;
 document.addEventListener("selectionchange", () => { clearTimeout(pickT); pickT = setTimeout(showPickChip, 350); });
 addEventListener("scroll", hidePickChip, true);
+
+// ---------- 1탭 영어 즉석 단어 뜻·연음 팝업 (토익·Q&A·회화·읽기 어디서든 모르는 단어 톡 탭!) ----------
+const EN_QUICK_DICT = {
+  trip: ["트립", "여행 · 출장", "have a trip = 여행/출장 일정이 있다"],
+  step: ["스텝", "단계 · 걸음", "first step = 첫 단계 · 제일 먼저 할 일"],
+  regional: ["리저널", "지역의 · 지방의", "regional manager = 지역 매니저"],
+  annual: ["애뉴얼", "연례의 · 매년의", "annual meeting = 연례 회의"],
+  strategy: ["스트래티지", "전략", "strategy meeting = 전략 회의"],
+  attend: ["어텐드", "참석하다", "attend a meeting = 회의에 참석하다"],
+  attending: ["어텐딩", "참석하는 (attend의 -ing형)", ""],
+  attended: ["어텐디드", "참석했다 (attend의 과거형)", ""],
+  attendance: ["어텐던스", "출석 · 참석 (명사)", ""],
+  manager: ["매니저", "관리자 · 팀장", ""],
+  managers: ["매니저스", "관리자들 · 팀장들", ""],
+  submit: ["서브밋", "제출하다", "submit a report = 보고서를 제출하다"],
+  deadline: ["데드라인", "마감 기한", "by the deadline = 마감 기한까지"],
+  budget: ["버짓", "예산", "within the budget = 예산 안에서"],
+  confirm: ["컨펌", "확인하다 · 확정하다", ""],
+  schedule: ["스케줄", "일정 · 일정을 잡다", ""],
+  reschedule: ["리스케줄", "일정을 변경하다", ""],
+  cancel: ["캔슬", "취소하다", ""],
+  deliver: ["딜리버", "배달하다 · 전달하다", ""],
+  notify: ["노티파이", "알리다 · 통지하다", ""],
+  approve: ["어프루브", "승인하다", ""],
+  regarding: ["리가딩", "~에 관하여", ""],
+  policy: ["폴리시", "정책 · 규정", ""],
+  available: ["어베일러블", "이용 가능한 · 시간이 되는", ""],
+  candidate: ["캔디데잇", "지원자 · 후보자", ""],
+  department: ["디파트먼트", "부서", ""],
+  supervisor: ["수퍼바이저", "상사 · 관리자", ""],
+  invoice: ["인보이스", "청구서 · 송장", ""],
+  proposal: ["프로포절", "제안서", ""],
+  equipment: ["이큅먼트", "장비 · 설비", ""],
+  maintenance: ["메인트넌스", "유지 보수 · 점검", ""],
+  register: ["레지스터", "등록하다", ""],
+  participate: ["파티시페잇", "참가하다", ""],
+  efficient: ["이피션트", "효율적인", ""],
+  approximately: ["어프락시머틀리", "대략 · 약", ""],
+  immediately: ["이미디엇리", "즉시 · 바로", ""],
+  implement: ["임플리먼트", "시행하다 · 구현하다", ""],
+  mandatory: ["맨더토리", "의무적인 · 필수의", ""],
+  negotiate: ["니고시에잇", "협상하다", ""],
+  reimburse: ["리임버스", "환급하다 · 비용을 정산하다", ""],
+  relocate: ["릴로케잇", "이전하다", ""],
+  substantial: ["섭스탠셜", "상당한 · 실질적인", ""],
+  prefer: ["프리퍼", "더 선호하다", ""],
+  suggest: ["서제스트", "제안하다", ""],
+  delay: ["딜레이", "지연 · 연기하다", ""],
+  postpone: ["포스트폰", "미루다 · 연기하다", ""],
+  arrange: ["어레인지", "마련하다 · 일정을 잡다", ""],
+  attach: ["어태치", "첨부하다", ""],
+  remind: ["리마인드", "상기시키다 · 알려 주다", ""],
+  provide: ["프로바이드", "제공하다", ""],
+  require: ["리콰이어", "요구하다 · 필요로 하다", ""],
+  complete: ["컴플릿", "완료하다 · 작성하다", ""],
+  explain: ["익스플레인", "설명하다", ""],
+  recommend: ["레커멘드", "추천하다", ""],
+  prepare: ["프리페어", "준비하다", ""],
+  review: ["리뷰", "검토하다 · 복습하다", ""],
+  request: ["리퀘스트", "요청 · 요청하다", ""],
+  client: ["클라이언트", "고객 · 거래처", ""],
+  usually: ["유주얼리", "보통 · 대개", ""],
+  actually: ["액추얼리", "사실은 · 실제로", ""],
+  probably: ["프라버블리", "아마도", ""],
+  definitely: ["데피니틀리", "확실히 · 무조건", ""],
+  instead: ["인스테드", "대신에", ""],
+  however: ["하웨버", "하지만 · 그러나", ""],
+  although: ["올도우", "비록 ~이지만", ""],
+  unless: ["언레스", "~하지 않는 한", ""],
+  whether: ["웨더", "~인지 아닌지", ""],
+  during: ["듀어링", "~하는 동안", ""],
+  within: ["위딘", "~ 이내에", ""],
+  figure: ["피겨", "알아내다 · 수치", "figure out = 알아내다 · 해결하다"],
+  chance: ["챈스", "기회 · 시간", "get a chance = 시간/기회가 생기다"],
+  sense: ["센스", "이치 · 감각", "make sense = 이해가 되다"],
+  shower: ["샤워", "샤워", "take a shower = 샤워하다"],
+  laundry: ["론드리", "빨래", "do the laundry = 빨래하다"],
+  favor: ["페이버", "부탁 · 호의", "do me a favor = 부탁 하나 들어주다"],
+  worries: ["워리즈", "걱정", "no worries = 괜찮아요 · 신경 쓰지 마세요"],
+};
+const EN_LOOKUP_MEM = new Map();
+let wordPopEl = null;
+function hideWordPop() { wordPopEl?.remove(); wordPopEl = null; }
+
+function wordAtPoint(x, y) {
+  let node = null, off = 0;
+  if (document.caretRangeFromPoint) {
+    const r = document.caretRangeFromPoint(x, y);
+    if (r) { node = r.startContainer; off = r.startOffset; }
+  } else if (document.caretPositionFromPoint) {
+    const p = document.caretPositionFromPoint(x, y);
+    if (p) { node = p.offsetNode; off = p.offset; }
+  }
+  if (!node || node.nodeType !== 3) return null;
+  const txt = node.textContent || "";
+  if (!txt || off > txt.length) return null;
+  const isWordCh = (c) => /[A-Za-z'-]/.test(c || "");
+  if (!isWordCh(txt[off]) && off > 0 && isWordCh(txt[off - 1])) off--;
+  if (!isWordCh(txt[off])) return null;
+  let l = off, r = off;
+  while (l > 0 && isWordCh(txt[l - 1])) l--;
+  while (r < txt.length && isWordCh(txt[r])) r++;
+  const w = txt.slice(l, r).replace(/^['-]+|['-]+$/g, "");
+  if (w.length < 2) return null;
+  return { word: w, node };
+}
+
+function localQuickLookup(word) {
+  const low = String(word || "").toLowerCase();
+  if (EN_QUICK_DICT[low]) {
+    const [rd, mn, ph] = EN_QUICK_DICT[low];
+    return { word, reading_ko: rd, meaning_ko: mn, phrase_en: "", phrase_ko: ph };
+  }
+  // 현재 회차 단어·표현 및 내 단어장 우선 탐색
+  const pools = [
+    ...(CR?.pkg?.words || []).map((x) => ({ w: x.ja, r: x.reading, m: x.meaning_ko })),
+    ...(CR?.pkg?.expressions || []).map((x) => ({ w: x.ja, r: x.reading, m: x.meaning_ko })),
+    ...(VB?.saved || []), ...(VB?.courseItems || []), ...(VB?.bankItems || []),
+  ];
+  const exact = pools.find((x) => String(x?.w || "").toLowerCase() === low);
+  if (exact) return { word: exact.w, reading_ko: exact.r || "", meaning_ko: exact.m || "", phrase_en: "", phrase_ko: "" };
+  return null;
+}
+
+async function showWordPop(word, context, x, y) {
+  hideWordPop();
+  hidePickChip();
+  const pop = el("div", { class: "word-pop" });
+  wordPopEl = pop;
+  const renderPop = (info, loading = false) => {
+    if (wordPopEl !== pop) return;
+    const sp = el("button", { type: "button", class: "mini", title: "발음 듣기", onclick: (e) => { e.stopPropagation(); speak(info.word || word, { slow: true, btn: sp }); } }, "🔊");
+    const closeB = el("button", { type: "button", class: "mini", onclick: (e) => { e.stopPropagation(); hideWordPop(); } }, "✕");
+    const star = !loading && info.meaning_ko
+      ? starBtn({ text: info.word || word, reading: info.reading_ko || "", meaning_ko: info.meaning_ko || "", kind: "word", ex_ja: context.slice(0, 180) })
+      : null;
+    pop.replaceChildren(
+      el("div", { class: "wp-head" },
+        el("div", {},
+          el("span", { class: "wp-word", lang: "en" }, info.word || word),
+          info.reading_ko ? el("span", { class: "wp-rd" }, info.reading_ko) : null),
+        el("div", { class: "wp-acts" }, sp, star, closeB)),
+      el("div", { class: "wp-mean" }, loading ? "🔍 이 문장 속 뜻 찾는 중…" : (info.meaning_ko || "뜻을 찾지 못했어요")),
+      !loading && (info.phrase_en || info.phrase_ko)
+        ? el("div", { class: "wp-phrase" },
+            info.phrase_en ? el("b", { lang: "en" }, info.phrase_en + " ") : null,
+            info.phrase_ko || "")
+        : null);
+  };
+  document.body.append(pop);
+  const memKey = `${word.toLowerCase()}|${context.slice(0, 60).toLowerCase()}`;
+  const instant = EN_LOOKUP_MEM.get(memKey) || localQuickLookup(word);
+  renderPop(instant || { word }, !instant);
+  // 화면 밖으로 삐져나가지 않도록 위치 보정
+  const pw = pop.offsetWidth || 280;
+  const ph = pop.offsetHeight || 92;
+  const left = Math.min(innerWidth - pw - 10, Math.max(10, x - pw / 2));
+  const top = y > ph + 28 ? y - ph - 14 : Math.min(innerHeight - ph - 16, y + 18);
+  pop.style.left = `${left}px`;
+  pop.style.top = `${top}px`;
+
+  if (instant) return;
+  try {
+    const r = await api("/api/vocab/lookup", { method: "POST", body: JSON.stringify({ word, context }) });
+    EN_LOOKUP_MEM.set(memKey, r);
+    renderPop(r, false);
+  } catch {
+    renderPop({ word, meaning_ko: "뜻을 불러오지 못했어요. 다시 탭해 보세요." }, false);
+  }
+}
+
+document.addEventListener("click", (e) => {
+  if (e.target.closest?.(".word-pop")) return;
+  hideWordPop();
+  if (LANG !== "en") return;
+  if (getSelection() && !getSelection().isCollapsed) return;
+  const t = e.target;
+  if (!t || t.closest?.("input, textarea, select, a, .choice, .en-ord-chip, .en-chk-pill, .esr-chip, .star, .mini, .tool, .primary, .secondary, .ghost-btn, .vt-ico-btn, .pat-mic-btn, .spkc-mic, .vp-btn, .vl-sp, .vl-del, .qa-q-back, .back-btn, .tabs")) return;
+  const host = t.closest?.('[lang="en"], .toeic-passage, .q-t, .cs-ja');
+  if (!host) return;
+  const hit = wordAtPoint(e.clientX, e.clientY);
+  if (!hit) return;
+  const ctx = (host.closest(".toeic-passage, .q-t, .cs-ja, .ja-text, .model, .spk-sent, .bubble, .card") || host).textContent.replace(/\s+/g, " ").trim().slice(0, 260);
+  showWordPop(hit.word, ctx, e.clientX, e.clientY);
+});
+addEventListener("scroll", hideWordPop, true);
 
 function toast(text, cls = "") {
   const t = $("#toast");
@@ -813,7 +1054,7 @@ function ring(val, max, dark = false) {
   const r = 27, c = 2 * Math.PI * r, p = Math.min(1, val / max);
   return svgEl(`<svg class="ring" viewBox="0 0 64 64">` +
     `<circle cx="32" cy="32" r="${r}" fill="none" stroke="${dark ? "rgba(255,255,255,0.18)" : "#e5e8f0"}" stroke-width="6.5"/>` +
-    `<circle cx="32" cy="32" r="${r}" fill="none" stroke="${p >= 1 ? "#34d399" : dark ? "#60a5fa" : "#1e5bff"}" stroke-width="6.5" stroke-linecap="round" stroke-dasharray="${c * p} ${c}" transform="rotate(-90 32 32)"/>` +
+    `<circle cx="32" cy="32" r="${r}" fill="none" stroke="${p >= 1 ? "#34d399" : dark ? (LANG === "en" ? "#fb923c" : "#60a5fa") : (LANG === "en" ? "#ea580c" : "#1e5bff")}" stroke-width="6.5" stroke-linecap="round" stroke-dasharray="${c * p} ${c}" transform="rotate(-90 32 32)"/>` +
     `<text x="32" y="37" text-anchor="middle" font-size="14" font-weight="800" fill="${dark ? "#ffffff" : "#111827"}">${Math.round(p * 100)}%</text></svg>`);
 }
 
@@ -1017,7 +1258,36 @@ function renderLessonHead() {
   const c = S.current;
   const head = $("#lessonHead");
   LESSON_COACH_CTRL = null;
-  if (!c) { head.replaceChildren(); return; }
+  const oldDockSt = $("#enDockStarters");
+  if (!c) { head.replaceChildren(); oldDockSt?.remove(); return; }
+  // 영어 입문·기초(Lv 1~2) 미니 회화/자유 회화: AI 마지막 질문에 맞는 '🛟 답변 시작 뼈대 칩' 자동 제공
+  const dock = $("#dock");
+  if (dock && LANG === "en" && (c.level || 1) <= 2) {
+    const lastAi = [...(c.display || [])].reverse().find((x) => x.role === "ai");
+    if (lastAi?.reply_ja) {
+      const chips = enStarterChips(lastAi.reply_ja, lastAi.next?.model || "");
+      const bar = el("div", { id: "enDockStarters", class: "en-dock-starters" },
+        el("span", { class: "esr-lb" }, "🛟 답변 시작"),
+        ...chips.map((st) => el("button", {
+          type: "button",
+          class: "esr-chip",
+          lang: "en",
+          title: "눌러서 입력창에 시작 뼈대 넣기",
+          onclick: () => {
+            const clean = st.replace(/\.+$/, "").replace(/\[[^\]]+\]/g, "").trim();
+            const inp = $("#input");
+            if (inp) { inp.value = clean + " "; inp.focus(); autoGrow(); }
+            speak(clean, { slow: true });
+          },
+        }, st)));
+      if (oldDockSt) oldDockSt.replaceWith(bar);
+      else dock.prepend(bar);
+    } else {
+      oldDockSt?.remove();
+    }
+  } else {
+    oldDockSt?.remove();
+  }
   const lv = M.LEVELS[c.level - 1];
   const faceOn = lessonFaceOn();
   const faceBtn = el("button", { class: "mini lh-face" + (faceOn ? " on" : ""), title: "보이스 파트너 바 켜기/끄기", onclick: () => { setPref("lessonFace", faceOn ? "0" : "1"); renderLessonHead(); } }, "🎧 파트너");
@@ -1071,14 +1341,69 @@ const JA_KANA_MAP = [
   ["宜しく", "よろしく"], ["是非", "ぜひ"], ["丁度", "ちょうど"], ["沢山", "たくさん"],
   ["暫く", "しばらく"], ["漸く", "ようやく"], ["殆ど", "ほとんど"], ["既に", "すでに"],
   ["直ぐ", "すぐ"], ["兎に角", "とにかく"], ["其れ", "それ"], ["此れ", "これ"], ["何時も", "いつも"],
+  ["綺麗", "きれい"], ["美味しい", "おいしい"], ["可愛い", "かわいい"], ["一緒", "いっしょ"],
+  ["大丈夫", "だいじょうぶ"], ["色々", "いろいろ"], ["時々", "ときどき"], ["勿論", "もちろん"],
+  ["挨拶", "あいさつ"], ["本当", "ほんとう"], ["全然", "ぜんぜん"], ["絶対", "ぜったい"],
 ];
 const KANJI_RE = /[\u4e00-\u9fff々〆ヵヶ]/;
 const KANJI_RUN_RE = /[\u4e00-\u9fff々〆ヵヶ]+|[^\u4e00-\u9fff々〆ヵヶ]+/g;
+const KANJI_NUM_RE = /[\u4e00-\u9fff々〆ヵヶ0-9]/;
+const KANJI_NUM_RUN_RE = /[\u4e00-\u9fff々〆ヵヶ0-9]+|[^\u4e00-\u9fff々〆ヵヶ0-9]+/g;
 
-function normJaStr(s) {
-  let x = toHira(s).toLowerCase().replace(/[\s、。，．・「」『』（）()！？!?…ー〜\-—'’",./]/g, "");
+// 일본어 한자 숫자(十二, 二万五千, 二〇二六 등) 및 시각 표기(12:00, 12:30) -> 아라비아 숫자 통일
+const JA_DIGIT_VAL = { "〇": 0, "零": 0, "一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9 };
+const JA_SMALL_UNIT = { "十": 10, "百": 100, "千": 1000 };
+const JA_BIG_UNIT = { "万": 10000, "億": 100000000 };
+const JA_NUM_RUN_RE = /[0-9〇零一二三四五六七八九十百千万億]+/g;
+
+function parseJaNumRun(run) {
+  if (/^[0-9]+$/.test(run)) return run;
+  if (!/[十百千万億]/.test(run)) {
+    return run.replace(/[〇零一二三四五六七八九]/g, (c) => String(JA_DIGIT_VAL[c]));
+  }
+  let total = 0, sec = 0, num = 0, hasNum = false;
+  for (let i = 0; i < run.length; i++) {
+    const ch = run[i];
+    if (ch >= "0" && ch <= "9") {
+      let j = i;
+      while (j < run.length && run[j] >= "0" && run[j] <= "9") j++;
+      num = Number(run.slice(i, j));
+      hasNum = true;
+      i = j - 1;
+    } else if (ch in JA_DIGIT_VAL) {
+      num = hasNum ? num * 10 + JA_DIGIT_VAL[ch] : JA_DIGIT_VAL[ch];
+      hasNum = true;
+    } else if (ch in JA_SMALL_UNIT) {
+      sec += (hasNum ? num : 1) * JA_SMALL_UNIT[ch];
+      num = 0;
+      hasNum = false;
+    } else if (ch in JA_BIG_UNIT) {
+      const part = sec + (hasNum ? num : 0);
+      total += (part || 1) * JA_BIG_UNIT[ch];
+      sec = 0;
+      num = 0;
+      hasNum = false;
+    }
+  }
+  return String(total + sec + (hasNum ? num : 0));
+}
+
+function applyJaKanaMap(s) {
+  let x = toHira(s).toLowerCase();
   for (const [k, v] of JA_KANA_MAP) x = x.split(k).join(v);
   return x;
+}
+
+function normJaRaw(s) {
+  return applyJaKanaMap(s).replace(/[\s、。，．・「」『』（）()！？!?…ー〜\-—'’",./:：]/g, "");
+}
+
+function normJaStr(s) {
+  return applyJaKanaMap(s)
+    .replace(/(\d{1,2})[:：]00(?![0-9])/g, "$1時")
+    .replace(/(\d{1,2})[:：]([0-5]\d)(?![0-9])/g, "$1時$2分")
+    .replace(JA_NUM_RUN_RE, parseJaNumRun)
+    .replace(/[\s、。，．・「」『』（）()！？!?…ー〜\-—'’",./:：]/g, "");
 }
 
 const EN_CONTRACT = [
@@ -1101,28 +1426,34 @@ function normEnTokens(s) {
   return x.replace(/[^a-z0-9 ]/g, " ").split(/\s+/).filter(Boolean).map((w) => EN_NUMS[w] || w);
 }
 
-// target(한자 포함)과 reading(히라가나)을 대조해 target 속 한자 덩어리 -> 히라가나 매핑 추출
+// target(한자·숫자 포함)과 reading(히라가나)을 대조해 한자/숫자 덩어리 -> 히라가나 매핑 추출 (한자 숫자↔아라비아 숫자 별칭 포함)
 function extractKanjiReadings(target, reading) {
-  const t = normJaStr(target), r = normJaStr(reading);
+  const t = normJaRaw(target), r = normJaRaw(reading);
   if (!t || !r || t === r) return [];
-  const parts = t.match(KANJI_RUN_RE) || [];
+  const parts = t.match(KANJI_NUM_RUN_RE) || [];
   const map = [];
+  const seen = new Set();
+  const add = (k, v) => { if (k && v && !seen.has(k)) { seen.add(k); map.push([k, v]); } };
   let ri = 0;
   for (let i = 0; i < parts.length; i++) {
     const p = parts[i];
-    if (!KANJI_RE.test(p)) {
+    if (!KANJI_NUM_RE.test(p)) {
       const idx = r.indexOf(p, ri);
       if (idx >= 0) ri = idx + p.length;
       continue;
     }
     const nextAnchor = parts[i + 1];
     let end = r.length;
-    if (nextAnchor && !KANJI_RE.test(nextAnchor)) {
+    if (nextAnchor && !KANJI_NUM_RE.test(nextAnchor)) {
       const idx = r.indexOf(nextAnchor, ri + 1);
       if (idx > ri) end = idx;
     }
     const rd = r.slice(ri, end);
-    if (rd) map.push([p, rd]);
+    if (rd) {
+      add(p, rd);
+      const pn = normJaStr(p);
+      if (pn && pn !== p) add(pn, rd);
+    }
     ri = end;
   }
   return map.sort((a, b) => b[0].length - a[0].length);
@@ -1241,18 +1572,26 @@ function pronDiff(target, said, reading = "") {
   }
   const cleanTarget = String(target || "").replace(/[\s、。，．・「」『』（）()！？!?…ー〜\-—'’",./]/g, "");
   const map = reading ? extractKanjiReadings(target, reading) : [];
-  const rawUnits = [...cleanTarget];
-  const rawNorm = rawUnits.map((c) => normJaStr(c));
+  // 한자 숫자 덩어리(十二, 二万五千 등)를 한 단위로 묶어 아라비아 숫자(12, 25000)와 정확히 대조
+  const rawUnits = cleanTarget.match(/[0-9０-９〇零一二三四五六七八九十百千万億]+|./g) || [];
+  const rawNormArrs = rawUnits.map((u) => [...normJaStr(u)]);
+  const flatRaw = rawNormArrs.flat();
   const hRaw = [...normJaStr(said)];
-  const hitRaw = lcsSeq(rawNorm, hRaw);
-  const pctRaw = rawNorm.length ? Math.round((hitRaw.filter(Boolean).length / rawNorm.length) * 100) : 0;
+  const flatHitRaw = lcsSeq(flatRaw, hRaw);
+  const pctRaw = flatRaw.length ? Math.round((flatHitRaw.filter(Boolean).length / flatRaw.length) * 100) : 0;
+  let offRaw = 0;
+  const hitRaw = rawNormArrs.map((arr) => {
+    const sl = flatHitRaw.slice(offRaw, offRaw + arr.length);
+    offRaw += arr.length;
+    return arr.length ? sl.filter(Boolean).length / arr.length >= 0.7 : true;
+  });
 
   if (reading && map.length) {
-    // target 을 한자 덩어리 / 비한자 글자 조각으로 나누고 각각을 히라가나로 펼친 뒤, 히라가나 기준으로 대조
-    const chunks = (cleanTarget.match(KANJI_RUN_RE) || []).flatMap((p) => (KANJI_RE.test(p) ? [p] : [...p]));
+    // target 을 한자·숫자 덩어리 / 비한자 글자 조각으로 나누고 각각을 히라가나로 펼친 뒤, 히라가나 기준으로 대조
+    const chunks = (cleanTarget.match(KANJI_NUM_RUN_RE) || []).flatMap((p) => (KANJI_NUM_RE.test(p) ? [p] : [...p]));
     const mapObj = new Map(map);
     const unitKana = chunks.map((ch) => {
-      const k = KANJI_RE.test(ch) ? (mapObj.get(normJaStr(ch)) || normJaStr(ch)) : normJaStr(ch);
+      const k = KANJI_NUM_RE.test(ch) ? (mapObj.get(normJaStr(ch)) || mapObj.get(normJaRaw(ch)) || normJaStr(ch)) : normJaStr(ch);
       return [...k];
     });
     const flatK = unitKana.flat();
@@ -1288,10 +1627,31 @@ function keepAudioUrl(url) {
   }
   return url;
 }
+let SELF_REC = null; // 단독 발음 녹음기(음성 인식과 분리 실행 -> 모바일 마이크 충돌 0%)
+function stopSelfRec() {
+  if (!SELF_REC) return;
+  const r = SELF_REC;
+  SELF_REC = null;
+  try { r.abort(); } catch {}
+}
 function stopMyAudio() {
+  stopSelfRec();
   if (MY_AUDIO_EL) { MY_AUDIO_EL.pause(); MY_AUDIO_EL.currentTime = 0; }
   MY_AUDIO_BTN?.classList.remove("speaking");
   MY_AUDIO_BTN = null;
+}
+function playMyAudioUrl(url, btn = null) {
+  if (!url) return;
+  if (AP.playing) plPause();
+  stopSpeak();
+  stopLines();
+  stopMyAudio();
+  MY_AUDIO_EL ||= new Audio();
+  MY_AUDIO_EL.src = url;
+  MY_AUDIO_BTN = btn;
+  btn?.classList.add("speaking");
+  MY_AUDIO_EL.onended = MY_AUDIO_EL.onerror = () => { btn?.classList.remove("speaking"); if (MY_AUDIO_BTN === btn) MY_AUDIO_BTN = null; };
+  MY_AUDIO_EL.play().catch(() => { btn?.classList.remove("speaking"); toast("녹음을 재생하지 못했어요"); });
 }
 function myAudioBtn(url, label = "🎙 내 발음") {
   if (!url) return null;
@@ -1299,18 +1659,132 @@ function myAudioBtn(url, label = "🎙 내 발음") {
   b.onclick = (e) => {
     e.stopPropagation();
     if (MY_AUDIO_BTN === b && MY_AUDIO_EL && !MY_AUDIO_EL.paused) { stopMyAudio(); return; }
+    playMyAudioUrl(url, b);
+  };
+  return b;
+}
+
+// 단독 발음 녹음 · 원어민↔내 발음 비교 바 (모바일 Android/iOS 포함 전 기기 지원)
+function pronSelfCheckBar(targetText, existingUrl = null) {
+  const canRec = !!(navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== "undefined");
+  if (!canRec && !existingUrl) return null;
+  let recUrl = existingUrl || null;
+  let recording = false;
+  let timer = null;
+  let t0 = 0;
+  let cmpSeq = 0;
+  const wrap = el("div", { class: "pron-self-bar" });
+
+  function startOwnRec() {
+    if (rec) { try { rec.abort(); } catch {} }
+    stopSelfRec();
     if (AP.playing) plPause();
     stopSpeak();
     stopLines();
     stopMyAudio();
-    MY_AUDIO_EL ||= new Audio();
-    MY_AUDIO_EL.src = url;
-    MY_AUDIO_BTN = b;
-    b.classList.add("speaking");
-    MY_AUDIO_EL.onended = MY_AUDIO_EL.onerror = () => { b.classList.remove("speaking"); if (MY_AUDIO_BTN === b) MY_AUDIO_BTN = null; };
-    MY_AUDIO_EL.play().catch(() => { b.classList.remove("speaking"); toast("녹음을 재생하지 못했어요"); });
-  };
-  return b;
+    navigator.mediaDevices.getUserMedia({ audio: true }).then((stream) => {
+      const chunks = [];
+      let aborted = false;
+      const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"].find((m) => MediaRecorder.isTypeSupported?.(m));
+      const mr = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+      const stopTracks = () => { try { stream.getTracks().forEach((tr) => tr.stop()); } catch {} };
+      recording = true;
+      t0 = Date.now();
+      const ctl = {
+        stop() { if (mr.state === "recording") try { mr.stop(); } catch {} },
+        abort() { aborted = true; clearInterval(timer); recording = false; if (mr.state === "recording") try { mr.stop(); } catch {} stopTracks(); },
+      };
+      SELF_REC = ctl;
+      mr.ondataavailable = (ev) => { if (ev.data?.size) chunks.push(ev.data); };
+      mr.onstop = () => {
+        clearInterval(timer);
+        stopTracks();
+        if (SELF_REC === ctl) SELF_REC = null;
+        recording = false;
+        if (!aborted && chunks.length) {
+          recUrl = keepAudioUrl(URL.createObjectURL(new Blob(chunks, { type: mr.mimeType || "audio/webm" })));
+          draw();
+          playMyAudioUrl(recUrl, wrap.querySelector(".my-audio-btn"));
+        } else {
+          draw();
+        }
+      };
+      mr.onerror = () => { clearInterval(timer); stopTracks(); if (SELF_REC === ctl) SELF_REC = null; recording = false; draw(); toast("녹음에 실패했어요"); };
+      mr.start();
+      draw();
+      timer = setInterval(() => {
+        const sec = (Date.now() - t0) / 1000;
+        const lbl = wrap.querySelector(".psb-sec");
+        if (lbl) lbl.textContent = `${sec.toFixed(1)}초`;
+        if (sec >= 15) ctl.stop();
+      }, 100);
+    }).catch(() => toast("마이크 권한을 허용해 주세요"));
+  }
+
+  function playCompare(btn) {
+    if (!recUrl || !targetText) return;
+    const seq = ++cmpSeq;
+    stopSelfRec();
+    stopMyAudio();
+    btn.classList.add("speaking");
+    speak(targetText, {
+      onEnd: () => {
+        if (seq !== cmpSeq || !wrap.isConnected) { btn.classList.remove("speaking"); return; }
+        setTimeout(() => {
+          if (seq !== cmpSeq || !wrap.isConnected) { btn.classList.remove("speaking"); return; }
+          playMyAudioUrl(recUrl, btn);
+        }, 350);
+      },
+    });
+  }
+
+  function draw() {
+    if (recording) {
+      wrap.replaceChildren(
+        el("button", {
+          type: "button",
+          class: "tool psb-rec-btn on",
+          onclick: (e) => { e.stopPropagation(); SELF_REC?.stop(); },
+        }, "⏹ 녹음 끝 · ", el("span", { class: "psb-sec" }, "0.0초")));
+      return;
+    }
+    if (recUrl) {
+      const playBtn = el("button", {
+        type: "button",
+        class: "tool my-audio-btn",
+        title: "방금 녹음한 내 발음 다시 듣기",
+        onclick: (e) => {
+          e.stopPropagation();
+          if (MY_AUDIO_BTN === playBtn && MY_AUDIO_EL && !MY_AUDIO_EL.paused) { stopMyAudio(); return; }
+          playMyAudioUrl(recUrl, playBtn);
+        },
+      }, "▶ 내 발음");
+      const cmpBtn = targetText ? el("button", {
+        type: "button",
+        class: "tool psb-cmp-btn",
+        title: "원어민 발음 직후에 내 발음을 연달아 재생해 비교해요",
+        onclick: (e) => { e.stopPropagation(); playCompare(cmpBtn); },
+      }, "🔁 원어민→내 발음") : null;
+      const reBtn = canRec ? el("button", {
+        type: "button",
+        class: "tool psb-re-btn",
+        title: "발음 다시 녹음하기",
+        onclick: (e) => { e.stopPropagation(); startOwnRec(); },
+      }, "🔴 다시 녹음") : null;
+      wrap.replaceChildren(playBtn, cmpBtn, reBtn);
+      return;
+    }
+    wrap.replaceChildren(
+      el("button", {
+        type: "button",
+        class: "tool psb-rec-btn",
+        title: "음성 인식과 별도로 내 목소리만 단독 녹음해 원어민 발음과 귀로 비교해요",
+        onclick: (e) => { e.stopPropagation(); startOwnRec(); },
+      }, "🔴 내 발음 녹음해 비교"));
+  }
+
+  draw();
+  return wrap;
 }
 
 let PG_SPOKEN = ""; // 이미 읽어 준 상대 말(같은 장을 다시 그릴 때 또 읽지 않게)
@@ -2162,6 +2636,14 @@ async function beginCourse(key, perWeek) {
     S.course = r.course; PL = null; PICK = null; CR = null; saveCR();
     const c = S.courseMeta.COURSES.find((x) => x.key === key);
     if (c) setLevel(c.level);
+    if (r.seededVocab > 0) {
+      toast(`📦 레벨 맞춤 필수 덩어리 ${r.seededVocab}개가 코스와 단어장에 자동 세팅됐어요!`, "gold");
+      api("/api/vocab/state", { method: "POST", body: "{}" }).then((x) => {
+        VB = x;
+        SAVED = new Set((x.saved || []).map((i) => i.w));
+        SAVED_IDS = new Map((x.saved || []).map((i) => [i.w, i.id]));
+      }).catch(() => {});
+    }
     renderCourse();
   } catch (e) { toast(e.message); renderCourse(); }
 }
@@ -3277,8 +3759,13 @@ function stepLecture(body) {
   const prevSlideB = el("button", { type: "button", class: "ghost-btn" }, "◀ 이전");
   const nextSlideB = el("button", { type: "button", class: "ghost-btn" }, "다음 ▶");
 
+  const lineTtsOpts = (txt) => {
+    const isKo = /[가-힣]/.test(txt || "");
+    return { voice: curVoiceOpt(), ttsLang: isKo ? "ko" : "", slow: !isKo && isEnFoundation() };
+  };
+
   function syncPlayBtn() {
-    playBtn.textContent = LEC.playing ? "⏸ 직강 일시정지" : `▶ ${LNAME} 직강 듣기`;
+    playBtn.textContent = LEC.playing ? "⏸ 직강 일시정지" : isEnFoundation() ? "▶ 원리·연음 직강 듣기" : `▶ ${LNAME} 직강 듣기`;
   }
 
   function highlightLine(idx) {
@@ -3304,7 +3791,7 @@ function stepLecture(body) {
     cf.setMood("ask", "speaking");
     cf.setSubtitle(line.ja, line.ko);
     speak(line.ja, {
-      voice: curVoiceOpt(),
+      ...lineTtsOpts(line.ja),
       onEnd: () => {
         cf.setMood("listen", "");
         highlightLine(-1);
@@ -3416,7 +3903,7 @@ function stepLecture(body) {
     nextSlideB.textContent = slideIdx >= slides.length - 1 ? "표현·단어 →" : "다음 ▶";
     syncPlayBtn();
     // 첫 호흡 미리받기 (버튼 눌렀을 때 즉시 재생)
-    if (useGoogleTts() && headLine.ja) fetchTtsUrl(headLine.ja, curVoiceOpt()).catch(() => {});
+    if (useGoogleTts() && headLine.ja) { const o = lineTtsOpts(headLine.ja); fetchTtsUrl(headLine.ja, o.voice, o.ttsLang).catch(() => {}); }
     if (autoPlay) playCurrentSlide(0);
   }
 
@@ -3451,18 +3938,17 @@ function stepLecture(body) {
       }
       const curIdx = ci;
       const line = bites[ci++];
-      const vOpt = curVoiceOpt();
       // 다음 호흡(또는 다음 슬라이드 첫 호흡) 백그라운드 미리받기
       if (useGoogleTts()) {
         const nextLine = bites[ci] || slides[slideIdx + 1]?.bites?.[0];
-        if (nextLine?.ja) fetchTtsUrl(nextLine.ja, vOpt).catch(() => {});
+        if (nextLine?.ja) { const no = lineTtsOpts(nextLine.ja); fetchTtsUrl(nextLine.ja, no.voice, no.ttsLang).catch(() => {}); }
       }
       cf.setMood("ask", "speaking");
       cf.setSubtitle(line.ja, line.ko);
       syncProgressDots(curIdx);
       highlightLine(curIdx);
       speak(line.ja, {
-        voice: vOpt,
+        ...lineTtsOpts(line.ja),
         onEnd: () => {
           if (myGen !== LEC.gen || !LEC.playing) return;
           LEC.timer = setTimeout(runLine, 340);
@@ -3622,34 +4108,253 @@ function stepPrep(body) {
         playAllBtn),
       exprListEl) : null,
     wordGridEl ? el("div", { class: "card" },
-      el("div", { class: "lab green", style: "margin-bottom:8px" }, `같이 알아둘 필수 단어 (${words.length} · 탭해서 발음)`),
+      el("div", { class: "lab green", style: "margin-bottom:8px" }, `오늘 수업 필수 단어 (${words.length} · 이어지는 연습·스피킹·회화에 등장)`),
       wordGridEl) : null,
-    quickCheck,
+    isEnFoundation() ? (enPrepEarWarmup(exprs, words) || quickCheck) : quickCheck,
     el("div", { class: "row-btns", style: "margin-top:12px" },
       el("button", { class: "secondary", onclick: () => { stopPrepPlay(); prevStep(); } }, "← 원어민 직강"),
       el("button", { class: "primary", style: "margin-top:0", onclick: () => { stopPrepPlay(); nextStep(); } }, "다음: 🗣️ 패턴 연습 ▶")));
 }
 
+// ---------- 영어 입문·기초 전용: 어순 블록 조립 · 눈덩이 꼬리 잇기 · 질문 첫 2단어 신호 · 답변 뼈대 ----------
+function isEnFoundation() {
+  return LANG === "en" && ["intro", "basic"].includes(CR?.key || S?.course?.key || "");
+}
+
+function splitEnChunks(sent) {
+  const clean = String(sent || "").trim().replace(/\s+/g, " ");
+  if (!clean) return [];
+  const words = clean.split(" ");
+  if (words.length <= 3) return [clean];
+  // 1) 꼬리 경계(접속사·전치사·시간 부사구·쉼표)에서 먼저 분절
+  const TAIL_BREAK = /^(because|so|when|before|after|if|while|until|with|without|at|in|on|for|from|about|around|during|tonight|today|yesterday|tomorrow|right)$/i;
+  const raw = [];
+  let buf = [];
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    const bare = w.replace(/[^A-Za-z']/g, "");
+    const prevEndsComma = buf.length > 0 && /,$/.test(buf[buf.length - 1]);
+    // 2단어 이상 모였고, 전치사/접속사/시간 꼬리 시작이면 분절 (단, "need to / want to / going to / have to / like to"의 to는 붙임)
+    const isToTail = /^to$/i.test(bare) && buf.length >= 3 && !/^(need|want|have|has|had|going|like|used|try|trying|forgot|mean|meant|able|ready)$/i.test(buf[buf.length - 1].replace(/[^A-Za-z']/g, ""));
+    const isTailStart = buf.length >= 2 && (prevEndsComma || TAIL_BREAK.test(bare) || isToTail);
+    if (isTailStart) {
+      raw.push(buf.join(" "));
+      buf = [w];
+    } else {
+      buf.push(w);
+    }
+  }
+  if (buf.length) raw.push(buf.join(" "));
+
+  // 2) 첫 덩어리가 5단어 이상으로 길면 [주어+조동사/뼈대(2~3단어)] + [나머지 동작/대상]으로 깔끔히 분리
+  const expanded = [];
+  for (let ci = 0; ci < raw.length; ci++) {
+    const ws = raw[ci].split(" ");
+    if (ci === 0 && ws.length >= 5) {
+      let cut = 2;
+      if (/^(to|a|an|the|not)$/i.test(ws[2]?.replace(/[^A-Za-z']/g, ""))) cut = 3;
+      else if (/^(can|could|would|do|does|did|are|is|how|what|where|when)$/i.test(ws[0]?.replace(/[^A-Za-z']/g, "")) && ws.length >= 5) cut = 2;
+      expanded.push(ws.slice(0, cut).join(" "), ws.slice(cut).join(" "));
+    } else if (ws.length >= 6) {
+      const mid = Math.ceil(ws.length / 2);
+      expanded.push(ws.slice(0, mid).join(" "), ws.slice(mid).join(" "));
+    } else {
+      expanded.push(raw[ci]);
+    }
+  }
+
+  // 3) 1단어 조각이 남으면 인접 덩어리에 병합, 최대 4덩어리 유지
+  const merged = [];
+  for (const ch of expanded) {
+    const wc = ch.split(" ").length;
+    if (wc === 1 && merged.length) merged[merged.length - 1] += " " + ch;
+    else merged.push(ch);
+  }
+  while (merged.length > 4) {
+    const last = merged.pop();
+    merged[merged.length - 1] += " " + last;
+  }
+  if (merged.length === 1 && words.length >= 4) {
+    const mid = Math.ceil(words.length / 2);
+    return [words.slice(0, mid).join(" "), words.slice(mid).join(" ")];
+  }
+  return merged;
+}
+
+const EN_Q_CUES = [
+  [/^(did you)\b/i, "과거 질문 (~했어?)", "Yes, I did. / No, I didn't."],
+  [/^(do you)\b/i, "현재 습관·확인 질문 (~해?)", "Yes, I do. / No, I don't."],
+  [/^(does (?:he|she|it))\b/i, "3인칭 현재 질문", "Yes, it does. / No, it doesn't."],
+  [/^(can i|could i)\b/i, "허락·주문 요청 (~해도 될까요?)", "Sure, go ahead. / Of course!"],
+  [/^(can you|could you|would you)\b/i, "상대에게 부탁 (~해 줄래요?)", "Sure, I can. / No problem!"],
+  [/^(what time)\b/i, "시각 질문 (몇 시?)", "At [시각] / Around [시각]."],
+  [/^(how long)\b/i, "소요 시간 질문 (얼마나 걸려요?)", "It takes about [시간]."],
+  [/^(how much)\b/i, "가격·양 질문 (얼마예요?)", "It's about [가격]."],
+  [/^(how do i|how can i)\b/i, "방법·길 찾기 질문", "You can ... / Just ..."],
+  [/^(how'?s it going|how are you|how was)\b/i, "안부·소감 질문", "Pretty good! / It was great."],
+  [/^(where (?:is|are|can i))\b/i, "장소·위치 질문 (어디?)", "It's near ... / Over there."],
+  [/^(are you|is it|is there)\b/i, "상태·존재 확인 질문", "Yes, I am. / Yes, it is."],
+  [/^(have you)\b/i, "경험·완료 질문 (~해 봤어?)", "Yes, I have. / Not yet."],
+  [/^(why)\b/i, "이유 질문 (왜?)", "Because ..."],
+  [/^(when)\b/i, "언제 질문", "On [요일] / At [시각] / After ..."],
+  [/^(what)\b/i, "무엇 질문", "I usually ... / It's ..."],
+];
+
+function enQuestionCue(qText) {
+  const s = String(qText || "").trim();
+  if (!s) return null;
+  // 여러 문장이면 질문 문장(?가 있는 마지막 문장) 우선 탐색
+  const qPart = s.split(/(?<=[.!?])\s+/).reverse().find((x) => x.includes("?")) || s;
+  for (const [re, tip, pair] of EN_Q_CUES) {
+    const m = qPart.match(re);
+    if (m) return { head: m[1], rest: qPart.slice(m[0].length).trim(), tip, pair };
+  }
+  return null;
+}
+
+function enStarterChips(qText, modelText = "") {
+  const chips = [];
+  const add = (t) => { const s = String(t || "").trim(); if (s && !chips.includes(s)) chips.push(s); };
+  if (modelText) {
+    const ch = splitEnChunks(modelText);
+    if (ch[0]) add(ch[0] + " ...");
+  }
+  const cue = enQuestionCue(qText);
+  if (cue?.pair) {
+    for (const part of cue.pair.split("/")) add(part.trim());
+  }
+  if (!chips.length) {
+    add("I need to ...");
+    add("I think ...");
+    add("Actually, ...");
+  }
+  return chips.slice(0, 3);
+}
+
+// ---------- 영어 입문·기초 2단계 내장: 선택 장애 없는 '1분 귀 뚫기 워밍업' (오늘 수업 표현·단어 자동 출제) ----------
+function enPrepEarWarmup(exprs, words) {
+  const pool = [
+    ...(exprs || []).map((e) => ({ w: e.ja, r: e.reading || "", m: e.meaning_ko || "", emoji: e.emoji || "✨" })),
+    ...(words || []).map((w) => ({ w: w.ja, r: w.reading || "", m: w.meaning_ko || "", emoji: w.emoji || "🏷" })),
+  ].filter((x) => x.w && x.m);
+  if (pool.length < 4) return null;
+  const picks = shuffleItems(pool).slice(0, Math.min(5, pool.length));
+  let idx = 0;
+  let open = false;
+  const host = el("div", { class: "card en-boost-card" });
+
+  function draw() {
+    if (!open) {
+      host.replaceChildren(
+        el("div", { class: "ebc-top" },
+          el("span", { class: "ebc-title" }, "👂 1분 귀 뚫기 워밍업 (오늘 표현·단어)"),
+          el("span", { class: "vt-stat-pill ok" }, `${picks.length}문항`)),
+        el("div", { class: "ebc-desc", style: "margin-bottom:8px" }, "말하기 전에 0.8배속 원어민 연음을 듣고 4지선다로 가볍게 귀부터 뚫어 보세요."),
+        el("button", { type: "button", class: "primary", style: "margin:0", onclick: () => { open = true; idx = 0; draw(); } }, "⚡ 오늘 표현 귀 뚫기 시작"));
+      return;
+    }
+    if (idx >= picks.length) {
+      passFx({ vol: 0.12 });
+      host.replaceChildren(
+        el("div", { class: "en-bst-stage" },
+          el("div", { style: "font-size:28px" }, "🎉"),
+          el("div", { class: "ebc-title" }, `오늘 ${picks.length}개 표현 귀 뚫기 완료!`),
+          el("div", { class: "note" }, "이제 바로 아래 '🗣️ 패턴 연습'에서 어순 조립과 꼬리 잇기로 입에 붙여 봐요."),
+          el("button", { type: "button", class: "secondary", style: "width:100%", onclick: () => { idx = 0; draw(); } }, "↺ 한 번 더 듣기")));
+      return;
+    }
+    const it = picks[idx];
+    const wrongs = shuffleItems(pool.filter((x) => x.w !== it.w)).slice(0, 3).map((x) => x.m);
+    const opts = shuffleItems([it.m, ...wrongs]);
+    const msg = el("div", { class: "en-ord-msg" }, `(${idx + 1}/${picks.length}) 소리를 듣고 알맞은 뜻을 골라 보세요`);
+    const btns = opts.map((m) => el("button", {
+      type: "button",
+      class: "en-bst-choice",
+      onclick: (e) => {
+        if (m === it.m) {
+          e.currentTarget.classList.add("ok");
+          passFx({ vol: 0.08 });
+          msg.textContent = `⭕ 정답! ${it.w} = ${it.m}`;
+          btns.forEach((b) => (b.disabled = true));
+          setTimeout(() => { idx++; draw(); }, 650);
+        } else {
+          e.currentTarget.classList.add("bad");
+          msg.textContent = `힌트: ${it.emoji}${it.r ? ` [${it.r}]` : ""} 다시 들어 보세요!`;
+          speak(it.w, { slow: true });
+        }
+      },
+    }, m));
+    host.replaceChildren(
+      el("div", { class: "en-bst-stage" },
+        el("div", { class: "en-bst-word", lang: "en", style: "font-size:21px" }, `${it.emoji} ${it.w}`),
+        it.r ? el("div", { class: "en-sound-tip" }, `👂 연음·소리: ${it.r}`) : null,
+        el("div", { class: "row-btns", style: "width:auto" },
+          el("button", { type: "button", class: "tool", onclick: () => speak(it.w, { slow: true }) }, "🐢 천천히"),
+          el("button", { type: "button", class: "tool", onclick: () => speak(it.w) }, "🔊 원속도")),
+        msg,
+        el("div", { class: "en-bst-choices" }, btns)));
+    setTimeout(() => speak(it.w, { slow: true }), 150);
+  }
+
+  draw();
+  return host;
+}
+
 // ---------- 3단계: 🗣️ 패턴 연습 · 1화면 집중 카드 덱 (스크롤 없이 1문장씩 카라오케 따라 말하기) ----------
+function findMatchedWord(sent, words) {
+  const s = String(sent || "");
+  if (!s) return null;
+  for (const w of (words || [])) {
+    const k = String(w?.ja || "").trim();
+    if (!k) continue;
+    if (s.includes(k)) return w;
+    // 일본어 동사/형용사 활용 시 어간(앞 2글자 이상) 매칭
+    if (LANG === "ja" && k.length >= 2 && /[\u4e00-\u9fff]/.test(k[0]) && s.includes(k.slice(0, k.length - 1))) return w;
+  }
+  return null;
+}
+
 function stepPattern(body) {
   const p = CR.pkg.pattern || { form: "", meaning_ko: "", explain_ko: "", examples: [] };
   const exprs = (CR.pkg.expressions || []).filter((e) => e?.example_ja);
-  const patKeys = extractPatternKeys(p.form);
+  const pkgWords = CR.pkg.words || [];
+  const patKeys = extractPatternKeys(p.form, [...exprs.map((e) => e.ja), ...pkgWords.map((w) => w.ja)]);
 
-  const deck = [
-    ...(p.examples || []).map((x) => ({
-      ja: x.ja,
-      ko: x.ko,
-      reading: x.reading || "",
-      badge: "🎯 대표 예문",
-    })),
-    ...exprs.map((e) => ({
+  const usedJa = new Set();
+  const addDeck = (arr, item) => {
+    const k = String(item?.ja || "").trim();
+    if (!k || usedJa.has(k)) return;
+    usedJa.add(k);
+    arr.push(item);
+  };
+  const deck = [];
+  for (const x of (p.examples || [])) {
+    addDeck(deck, { ja: x.ja, ko: x.ko, reading: x.reading || "", badge: "🎯 대표 예문" });
+  }
+  for (const e of exprs) {
+    addDeck(deck, {
       ja: e.example_ja,
       ko: e.example_ko || e.meaning_ko,
       reading: "",
       badge: `✨ 표현: ${e.emoji ? e.emoji + " " : ""}${e.ja} (${e.meaning_ko})`,
-    })),
-  ].filter((x) => x.ja);
+    });
+  }
+  // 오늘 필수 단어가 들어간 drills 문장도 최대 4개 합류시켜 3단계부터 다양한 어휘를 입으로 연습
+  const pickedWordKeys = new Set();
+  let wordAdded = 0;
+  for (const d of (CR.pkg.drills || [])) {
+    if (wordAdded >= 4) break;
+    const mw = findMatchedWord(d.ja, pkgWords);
+    if (!mw || pickedWordKeys.has(mw.ja)) continue;
+    pickedWordKeys.add(mw.ja);
+    addDeck(deck, {
+      ja: d.ja,
+      ko: d.ko,
+      reading: d.reading || "",
+      badge: `🏷 필수 단어: ${mw.emoji ? mw.emoji + " " : ""}${mw.ja} (${mw.meaning_ko})`,
+    });
+    wordAdded++;
+  }
 
   if (!deck.length) {
     put(body,
@@ -3684,46 +4389,203 @@ function stepPattern(body) {
       expArr),
     expBox);
 
-  // 1화면 집중 문형 조립 카드
+  // 1화면 집중 패턴 연습 카드 (영어 입문·기초 전용: 🧱 어순 조립 / ❄️ 눈덩이 꼬리 잇기 / 🎙 통문장)
+  const enFnd = isEnFoundation();
+  const enChunks = enFnd ? splitEnChunks(cur.ja) : [];
+  const hasEnTools = enFnd && enChunks.length >= 2;
+  const patMode = hasEnTools ? (getPref("enPatMode", "chunk") || "chunk") : "full";
+  let activeSpeakText = cur.ja;
+
   const sentBox = el("div", { class: "model pat-focus-sent", lang: LANG });
   mountKaraoke(sentBox, cur.ja, { reading: cur.reading, keys: patKeys, maskMode: "open" });
   sentBox.classList.remove("open");
 
   const out = el("div", { class: "pat-match-out" }, isDone ? "⭕ 통과 완료! (+5점)" : "");
-  const sp = el("button", { type: "button", class: "vt-ico-btn", title: "정상 속도", onclick: () => speak(cur.ja, { btn: sp }) }, "🔊");
-  const slow = el("button", { type: "button", class: "vt-ico-btn", title: "천천히", onclick: () => speak(cur.ja, { slow: true, btn: slow }) }, "🐢");
+  const pronSlot = el("div", { class: "pat-pron-slot" });
+  const sp = el("button", { type: "button", class: "vt-ico-btn", title: "정상 속도", onclick: () => speak(activeSpeakText, { btn: sp }) }, "🔊");
+  const slow = el("button", { type: "button", class: "vt-ico-btn", title: "천천히 (0.8x)", onclick: () => speak(activeSpeakText, { slow: true, btn: slow }) }, "🐢");
+
+  const markCardDone = (pct) => {
+    pronSlot.replaceChildren();
+    if (!CR.patDone[idx]) {
+      CR.patDone[idx] = true;
+      addScore(5);
+      saveCR();
+    }
+    sh.classList.add("done");
+    out.textContent = `⭕ ${pct}% 통과!${idx < deck.length - 1 ? " 다음 문장으로 넘어가요…" : " 모두 완료!"}`;
+    if (idx < deck.length - 1) {
+      setTimeout(() => {
+        if (CR && stepsOf()[CR.step]?.[0] === "pattern" && CR.i === idx) {
+          CR.i = idx + 1;
+          saveCR();
+          renderCourse();
+        }
+      }, 1100);
+    }
+  };
+
+  let onSnowballPass = null;
   const sh = el("button", {
     type: "button",
     class: "pat-mic-btn" + (isDone ? " done" : ""),
-    onclick: () => shadowing(cur.ja, sh, out, (pct) => {
-      if (pct >= 80) {
-        if (!CR.patDone[idx]) {
-          CR.patDone[idx] = true;
-          addScore(5);
-          saveCR();
-        }
-        sh.classList.add("done");
-        out.textContent = `⭕ ${pct}% 통과!${idx < deck.length - 1 ? " 다음 문장으로 넘어가요…" : " 모두 완료!"}`;
-        if (idx < deck.length - 1) {
-          setTimeout(() => {
-            if (CR && stepsOf()[CR.step]?.[0] === "pattern" && CR.i === idx) {
-              CR.i = idx + 1;
-              saveCR();
-              renderCourse();
-            }
-          }, 1100);
-        }
+    onclick: () => shadowing(activeSpeakText, sh, out, (pct) => {
+      if (patMode === "snowball" && onSnowballPass) {
+        if (pct >= 75) onSnowballPass(pct);
+        else { const bar = pronSelfCheckBar(activeSpeakText); if (bar) pronSlot.replaceChildren(bar); }
+        return;
       }
-    }, cur.reading, sentBox, patKeys),
+      if (pct >= 80) markCardDone(pct);
+      else {
+        const bar = pronSelfCheckBar(activeSpeakText);
+        if (bar) pronSlot.replaceChildren(bar);
+      }
+    }, activeSpeakText === cur.ja ? cur.reading : "", activeSpeakText === cur.ja ? sentBox : null, patKeys),
   }, isDone ? "🎙 한 번 더 말하기" : "🎙 따라 말하기");
 
   const goCard = (nextIdx) => {
     stopSpeak();
+    stopMyAudio();
     if (rec) { try { rec.abort(); } catch {} }
     CR.i = Math.max(0, Math.min(deck.length - 1, nextIdx));
     saveCR();
     renderCourse();
   };
+
+  // 영어 입문·기초 전용 중앙 위젯 구성
+  const enModeBar = hasEnTools ? el("div", { class: "en-pat-modes" }, [
+    ["chunk", "🧱 어순 조립"],
+    ["snowball", "❄️ 꼬리 잇기"],
+    ["full", "🎙 통문장"],
+  ].map(([mk, lb]) => el("button", {
+    type: "button",
+    class: patMode === mk ? "on" : "",
+    onclick: () => { stopSpeak(); stopMyAudio(); if (rec) { try { rec.abort(); } catch {} } setPref("enPatMode", mk); renderCourse(); },
+  }, lb))) : null;
+
+  const ROLE_TAGS = ["🔵 누가·시작", "🟢 핵심 동작", "🟠 대상·내용", "⚪ 꼬리·상황"];
+  let centerBody = [
+    sentBox,
+    hasEnTools ? el("div", { class: "en-chunk-strip" }, enChunks.map((ch, ci) =>
+      el("button", { type: "button", class: `en-chk-pill r${ci % 4}`, lang: "en", title: "눌러서 이 덩어리만 듣기", onclick: () => speak(ch, { slow: true }) }, ch))) : null,
+    enFnd && cur.reading ? el("div", { class: "en-sound-tip" }, `👂 연음·소리: ${cur.reading}`) : null,
+    el("div", { class: "spk-hint-row", style: "margin:0" },
+      el("span", { class: "spk-hint-tag" }, "뜻"),
+      el("span", {}, cur.ko)),
+    pronSlot,
+  ];
+
+  if (hasEnTools && patMode === "chunk") {
+    // 🧱 어순 블록 조립 모드: 흩어진 영어 덩어리를 어순대로 탭 → 완성 즉시 원어민 재생 & 바로 말하기!
+    let picked = [];
+    const orderIdx = enChunks.map((_, i) => i);
+    const shuffled = shuffleItems(orderIdx);
+    if (shuffled.length >= 2 && shuffled.every((v, i) => v === i)) [shuffled[0], shuffled[1]] = [shuffled[1], shuffled[0]];
+    const trayEl = el("div", { class: "en-ord-tray" });
+    const bankEl = el("div", { class: "en-ord-bank" });
+    const msgEl = el("div", { class: "en-ord-msg" }, "영어 어순대로 덩어리를 톡톡 눌러 조립해 보세요!");
+    const drawBuilder = () => {
+      const doneBuild = picked.length === enChunks.length;
+      trayEl.replaceChildren(...enChunks.map((_, si) => {
+        const val = picked[si];
+        return el("span", { class: `en-ord-slot r${si % 4}` + (val != null ? " filled" : ""), lang: val != null ? "en" : "ko" },
+          val != null ? enChunks[val] : ROLE_TAGS[si % 4]);
+      }));
+      if (doneBuild) {
+        bankEl.replaceChildren(
+          el("div", { class: "en-ord-done" }, "🎉 어순 완성! 이제 아래 '🎙 따라 말하기'로 소리 내어 뱉어 보세요"),
+          el("button", { type: "button", class: "mini", onclick: () => { picked = []; msgEl.textContent = "다시 조립해 보세요!"; drawBuilder(); } }, "↺ 다시 조립"));
+        return;
+      }
+      bankEl.replaceChildren(...shuffled.map((ci) => {
+        const used = picked.includes(ci);
+        const btn = el("button", {
+          type: "button",
+          class: `en-ord-chip r${ci % 4}` + (used ? " used" : ""),
+          disabled: used,
+          lang: "en",
+          onclick: () => {
+            const need = picked.length;
+            if (ci === need) {
+              picked.push(ci);
+              speak(enChunks[ci], { slow: true });
+              if (picked.length === enChunks.length) {
+                passFx({ vol: 0.08 });
+                msgEl.textContent = enFnd && cur.reading ? `👂 연음: ${cur.reading}` : "완벽한 영어 어순이에요!";
+                setTimeout(() => speak(cur.ja, { slow: true }), 420);
+              } else {
+                msgEl.textContent = `좋아요! 다음은 [${ROLE_TAGS[picked.length % 4]}] 덩어리를 골라 보세요`;
+              }
+              drawBuilder();
+            } else {
+              btn.classList.add("shake");
+              msgEl.textContent = `힌트: 지금 자리는 [${ROLE_TAGS[need % 4]}] — "${enChunks[need].split(" ")[0]}..."로 시작해요!`;
+              setTimeout(() => btn.classList.remove("shake"), 380);
+            }
+          },
+        }, enChunks[ci]);
+        return btn;
+      }));
+    };
+    drawBuilder();
+    centerBody = [
+      el("div", { class: "spk-hint-row", style: "margin:0" },
+        el("span", { class: "spk-hint-tag" }, "말할 뜻"),
+        el("span", {}, cur.ko)),
+      trayEl,
+      msgEl,
+      bankEl,
+      pronSlot,
+    ];
+  } else if (hasEnTools && patMode === "snowball") {
+    // ❄️ 눈덩이 꼬리 잇기: 1단계 핵심 뼈대(3단어) → +꼬리1 → 전체 문장 (작업기억 과부하 ZERO!)
+    const tiers = [];
+    for (let k = 1; k <= enChunks.length; k++) {
+      tiers.push({
+        label: k === 1 ? "1단계 · 핵심 뼈대만" : k < enChunks.length ? `${k}단계 · + 꼬리 잇기` : `${k}단계 · 전체 문장 완성`,
+        text: enChunks.slice(0, k).join(" "),
+        added: k > 1 ? enChunks[k - 1] : "",
+        prev: k > 1 ? enChunks.slice(0, k - 1).join(" ") : "",
+      });
+    }
+    let tierIdx = 0;
+    const tierHost = el("div", { class: "en-snow-wrap" });
+    const drawSnowball = () => {
+      const t = tiers[tierIdx];
+      activeSpeakText = t.text;
+      sh.textContent = `🎙 ${tierIdx + 1}/${tiers.length}단계 말하기`;
+      tierHost.replaceChildren(
+        el("div", { class: "en-snow-steps" }, tiers.map((tr, ti) => el("button", {
+          type: "button",
+          class: "en-snow-pill" + (ti === tierIdx ? " on" : ti < tierIdx ? " ok" : ""),
+          onclick: () => { tierIdx = ti; pronSlot.replaceChildren(); drawSnowball(); speak(tr.text, { slow: true }); },
+        }, ti < tierIdx ? `✓ ${ti + 1}단` : `${ti + 1}단`))),
+        el("div", { class: "en-snow-lb" }, t.label),
+        el("div", { class: "en-snow-sent", lang: "en", onclick: () => speak(t.text, { slow: true }) },
+          t.prev ? [el("span", { class: "es-prev" }, t.prev + " "), el("span", { class: "es-add" }, t.added)] : el("span", { class: "es-add" }, t.text)),
+        enFnd && cur.reading && tierIdx === tiers.length - 1 ? el("div", { class: "en-sound-tip" }, `👂 연음: ${cur.reading}`) : null);
+    };
+    onSnowballPass = (pct) => {
+      pronSlot.replaceChildren();
+      passFx({ vol: 0.1 });
+      if (tierIdx < tiers.length - 1) {
+        tierIdx++;
+        out.textContent = `🟢 ${pct}% 통과! 이제 뒤에 꼬리 하나만 더 붙여 볼까요?`;
+        drawSnowball();
+        setTimeout(() => speak(tiers[tierIdx].text, { slow: true }), 420);
+      } else {
+        markCardDone(pct);
+      }
+    };
+    drawSnowball();
+    centerBody = [
+      el("div", { class: "spk-hint-row", style: "margin:0" },
+        el("span", { class: "spk-hint-tag" }, "뜻"),
+        el("span", {}, cur.ko)),
+      tierHost,
+      pronSlot,
+    ];
+  }
 
   const focusCard = el("div", { class: "card pat-focus-card" + (isDone ? " is-done" : "") },
     el("div", { class: "pat-focus-top" },
@@ -3731,11 +4593,8 @@ function stepPattern(body) {
       el("div", { style: "display:flex;align-items:center;gap:6px;flex:none" },
         el("span", { class: "vt-stat-pill" + (doneCnt === deck.length ? " ok" : "") }, `${idx + 1}/${deck.length} · 완료 ${doneCnt}`),
         starBtn({ text: cur.ja, reading: cur.reading, meaning_ko: cur.ko, kind: "sentence" }))),
-    el("div", { class: "pat-focus-center" },
-      sentBox,
-      el("div", { class: "spk-hint-row", style: "margin:0" },
-        el("span", { class: "spk-hint-tag" }, "뜻"),
-        el("span", {}, cur.ko))),
+    enModeBar,
+    el("div", { class: "pat-focus-center" }, ...centerBody),
     el("div", { class: "pat-focus-bottom" },
       out,
       el("div", { class: "pat-focus-dock" }, sp, slow, sh)),
@@ -3779,7 +4638,8 @@ function stepDrills(body, key) {
           el("div", { class: "note" }, "모범 답"), el("div", { class: "model", lang: LANG }, d.ja),
           diff ? diff.node : null,
           el("div", { class: "note", lang: LANG }, "내 답: " + (said || "(무응답)")),
-          el("div", { class: "model-tools", style: "justify-content:center" }, sp, myAudioBtn(audioUrl, "🎙 내 발음")),
+          el("div", { class: "model-tools", style: "justify-content:center" }, sp),
+          pronSelfCheckBar(d.ja, audioUrl),
           el("button", { class: "primary", onclick: () => { stopSpeak(); stopMyAudio(); renderCourse(); } }, CR.i < list.length ? "다음 문제" : "채점하기")));
         speak(d.ja);
       } }));
@@ -3801,23 +4661,43 @@ function makeSpiralBlock(sentences, setNo = 1) {
 
 function seedCourseBlitzSpiral(pkg, target) {
   const seen = new Set();
-  const uniq = [];
-  const push = (ja, ko, reading = "", tag = "핵심 문형") => {
+  const drillPool = [];
+  const exprPool = [];
+  const pushTo = (arr, ja, ko, reading = "", tag = "핵심 패턴") => {
     const j = String(ja || "").trim();
     const k = String(ko || "").trim();
     if (!j || !k || seen.has(j)) return;
     seen.add(j);
-    uniq.push({ ja: j, ko: k, reading: reading || "", tag });
+    arr.push({ ja: j, ko: k, reading: reading || "", tag });
   };
-  for (const d of (pkg.drills || [])) push(d.ja, d.ko, d.reading || "", "핵심 패턴");
-  for (const e of (pkg.expressions || [])) if (e?.example_ja) push(e.example_ja, e.example_ko || e.meaning_ko, "", "패턴 연습");
-  for (const x of (pkg.pattern?.examples || [])) push(x.ja, x.ko, x.reading || "", "대표 예문");
+  const pkgWords = pkg.words || [];
+  for (const d of (pkg.drills || [])) {
+    const mw = findMatchedWord(d.ja, pkgWords);
+    pushTo(drillPool, d.ja, d.ko, d.reading || "", mw ? `🏷 ${mw.ja}` : "핵심 패턴");
+  }
+  for (const e of (pkg.expressions || [])) {
+    if (e?.example_ja) pushTo(exprPool, e.example_ja, e.example_ko || e.meaning_ko, "", `✨ ${e.ja}`);
+  }
+  for (const x of (pkg.pattern?.examples || [])) {
+    pushTo(exprPool, x.ja, x.ko, x.reading || "", "대표 예문");
+  }
 
-  // 15→5문장×3, 18→6문장×3, 30→5문장×3×2세트, 45→5문장×3×3세트 (항상 처음 본 문장은 보고 말하기부터!)
+  // 필수 단어 문장(drillPool)과 핵심 표현·예문(exprPool)을 2:1로 교차 배치해 세트 1부터 어휘 다양성 극대화
+  const uniq = [];
+  let di = 0, ei = 0;
+  while (di < drillPool.length || ei < exprPool.length) {
+    if (di < drillPool.length) uniq.push(drillPool[di++]);
+    if (di < drillPool.length) uniq.push(drillPool[di++]);
+    if (ei < exprPool.length) uniq.push(exprPool[ei++]);
+  }
+
+  // 15→5문장×3, 18→6문장×3, 30→5문장×3×2세트, 45→5문장×3×3세트
+  // 1세트(오늘 필수 단어·표현)는 즉시 0초 시작, 2세트 이상 확장 시 단어장 연동(mid) · 신규 급수 어휘 대확장(late) 자동 투입!
   const chunkSize = target === 18 ? 6 : 5;
+  const maxLocalSets = target >= 30 ? 1 : 2;
   const items = [];
   let setNo = 1;
-  for (let i = 0; i < uniq.length; i += chunkSize) {
+  for (let i = 0; i < uniq.length && setNo <= maxLocalSets; i += chunkSize) {
     const chunk = uniq.slice(i, i + chunkSize);
     if (chunk.length >= 3 || !items.length) {
       items.push(...makeSpiralBlock(chunk, setNo++));
@@ -3831,14 +4711,13 @@ async function prefetchCourseBlitz(force = false) {
   if (!B || CR_BLITZ_NET.fetching || B.done || B.mode !== "main") return;
   const remain = B.target - B.items.length;
   if (remain <= 0) return;
-  if (!force && B.items.length - B.i > 9) return;
+  if (!force && B.items.length - B.i > 12) return;
   CR_BLITZ_NET.fetching = true;
   CR_BLITZ_NET.err = "";
   const runDay = CR.day;
-  // 새 문장 5~6개만 받아와서 3단계(보고→빈칸→백지 통역 = 15~18턴) 나선 세트로 추가!
-  const needSets = Math.ceil(remain / 15);
-  const batchUnique = Math.min(10, Math.max(5, needSets * 5));
-  const stage = B.items.length < 18 ? "early" : B.items.length < 34 ? "mid" : "late";
+  // 새 문장 5개씩 받아 3단계 나선 세트로 추가: 2세트=mid(단어장 연동), 3세트+=late(급수별 신규 어휘 대확장)
+  const batchUnique = 5;
+  const stage = B.items.length < 28 ? "mid" : "late";
   try {
     const r = await api("/api/drill/blitz", {
       method: "POST",
@@ -3992,11 +4871,12 @@ function stepCourseBlitz(body) {
   const autoStage = B.mode === "retry" ? "blind" : (it.stage || (ratio < 0.34 ? "open" : ratio < 0.67 ? "cloze" : "blind"));
   const resolvedMask = maskPref !== "auto" ? maskPref : autoStage;
   const setTag = it.setNo ? `세트 ${it.setNo}` : (it.tag || "");
-  const stageLabel = {
+  const tagPill = it.tag && /^(단어장|확장|🏷|✨)/.test(it.tag) ? ` · ${it.tag}` : "";
+  const stageLabel = ({
     open: "1단계 · 보고 말하기",
     cloze: "2단계 · 빈칸 채우기",
     blind: "3단계 · ⚡ 백지 통역",
-  }[resolvedMask];
+  }[resolvedMask]) + tagPill;
   const patKeys = extractPatternKeys(p.pattern?.form || "", [
     ...(p.expressions || []).map((e) => e.ja),
     ...(p.words || []).map((w) => w.ja),
@@ -4010,7 +4890,7 @@ function stepCourseBlitz(body) {
     setPref("courseBlitzCount", nextN);
     saveCR();
     prefetchCourseBlitz(false);
-    toast(`목표 ${nextN}턴 (${Math.round(nextN / 3)}문장 × 3단계)`);
+    toast(nextN >= 30 ? `목표 ${nextN}턴 (2세트부터 단어장·신규 확장 어휘 자동 투입!)` : `목표 ${nextN}턴 (${Math.round(nextN / 3)}문장 × 3단계)`);
     renderCourse();
   };
 
@@ -4143,7 +5023,8 @@ function stepCourseBlitz(body) {
             jg.why ? el("div", { class: "note", style: "text-align:center;color:#b91c1c;font-weight:700;margin-bottom:6px" }, jg.why) : null,
             ok ? el("div", { class: "spk-stage", style: "min-height:64px" }, doneSent) : diff.node,
             LANG === "ja" && it.reading ? el("div", { class: "spk-reading" }, it.reading) : null,
-            el("div", { class: "spk-compare" }, sp, slow, myAudioBtn(audioUrl, "▶ 내 발음")),
+            el("div", { class: "spk-compare" }, sp, slow),
+            pronSelfCheckBar(it.ja, audioUrl),
             el("div", { class: "spk-hint-row" }, el("span", { class: "spk-hint-tag" }, "Hint"), el("span", {}, it.ko)),
             !ok ? el("div", { class: "note", lang: LANG, style: "text-align:center" }, "내 말(인식): " + (said || "(무응답)")) : null,
             fixBox,
@@ -4364,7 +5245,8 @@ function stepCards(body, key) {
     CR.tries[idx] = tries + 1;
     if (!tries) { CR.answers[idx] = { said, sec, ok }; if (ok) addScore(5 + (sec <= 3 ? 3 : 0)); }
     else if (ok) { CR.answers[idx].fixed = true; addScore(3); }
-    if (!ok && tries + 1 < 3) CR.queue.push(idx); // 틀리면 끝에 다시
+    const willRetry = !ok && tries + 1 < 3;
+    if (willRetry) CR.queue.push(idx); // 틀리면 끝에 다시 (최대 2회 재출제)
     CR.i++; saveCR();
     const sp = el("button", { class: "tool" }, "🔊 원어민"); sp.onclick = () => speak(w.example_ja || w.ja, { btn: sp });
     const doneSent = el("div");
@@ -4372,6 +5254,18 @@ function stepCards(body, key) {
       const dk = mountKaraoke(doneSent, w.example_ja, { keys: [w.ja], maskMode: "open" });
       dk.revealAll(ok);
     }
+    const passOverrideBtn = !ok ? el("button", {
+      type: "button",
+      class: "secondary",
+      onclick: () => {
+        stopSpeak(); stopMyAudio();
+        if (willRetry && CR.queue[CR.queue.length - 1] === idx) CR.queue.pop();
+        if (!tries) { CR.answers[idx] = { said, sec, ok: true }; addScore(5); }
+        else { (CR.answers[idx] ||= { said, sec, ok: false }).fixed = true; addScore(3); }
+        passFx(); addSpokenCount(1);
+        saveCR(); renderCourse();
+      },
+    }, "✓ 맞게 말했어요 (통과)") : null;
     put(body, phaseBar, el("div", { class: "card spk-card" },
       el("div", { class: "spk-top" },
         el("span", { class: "spk-stage-tag" }, `일치 ${pct}%`),
@@ -4381,11 +5275,14 @@ function stepCards(body, key) {
       w.reading ? el("div", { class: "spk-reading" }, w.reading) : null,
       useCloze ? el("div", { class: "card-cloze-ex" }, doneSent, w.example_ko ? el("div", { class: "cc-ko" }, w.example_ko) : null)
         : w.example_ja ? el("div", { class: "model", lang: LANG, style: "margin-top:8px" }, w.example_ja, el("div", { class: "note" }, w.example_ko)) : null,
-      el("div", { class: "spk-compare" }, sp, myAudioBtn(audioUrl, "▶ 내 발음")),
+      el("div", { class: "spk-compare" }, sp),
+      pronSelfCheckBar(w.example_ja || w.ja, audioUrl),
       el("div", { class: "spk-hint-row" }, el("span", { class: "spk-hint-tag" }, "뜻"), el("span", {}, w.meaning_ko)),
       !ok ? el("div", { class: "note", lang: LANG, style: "text-align:center" }, "내 말: " + (said || "(무응답)")) : null,
-      !ok && tries + 1 < 3 ? el("div", { class: "note tip", style: "text-align:center" }, "이 낱말은 끝에서 한 번 더 나와요. 소리 내어 두세 번 따라 해 두세요.") : null,
-      el("button", { class: "primary", style: "margin-top:10px", onclick: () => { stopSpeak(); stopMyAudio(); renderCourse(); } }, "다음")));
+      willRetry ? el("div", { class: "note tip", style: "text-align:center" }, `끝에서 한 번 더 나와요 (${tries + 1}/2회 재도전). 음성 인식 오류면 아래 '맞게 말했어요'로 바로 통과할 수 있어요.`) : null,
+      el("div", { class: "row-btns", style: "margin-top:10px" },
+        passOverrideBtn,
+        el("button", { class: "primary", style: "margin-top:0", onclick: () => { stopSpeak(); stopMyAudio(); renderCourse(); } }, "다음"))));
     speak(w.ja);
   };
 
@@ -4519,7 +5416,8 @@ function stepTrans(body) {
               !ok ? pronDiff(it.expected, said, it.reading || "").node : null,
               repSent,
               LANG === "ja" && it.reading ? el("div", { class: "spk-reading" }, it.reading) : null,
-              el("div", { class: "spk-compare" }, sp, slow, myAudioBtn(audioUrl, "▶ 내 발음")),
+              el("div", { class: "spk-compare" }, sp, slow),
+              pronSelfCheckBar(it.expected, audioUrl),
               !ok ? el("div", { class: "note", lang: LANG, style: "text-align:center" }, "내 말(인식): " + (said || "(무응답)")) : null,
               !ok ? el("div", { style: "margin:6px 0 2px;text-align:center" }, repStatus) : null,
               !ok ? repBtn : el("div", { style: "text-align:center;margin-top:4px" }, repBtn),
@@ -4766,6 +5664,7 @@ function stepToeic(body) {
       timerEl),
     tNav,
     el("div", { class: "card q" },
+      !isListen ? el("div", { class: "tap-word-tip" }, "💡 지문·문장에서 모르는 단어를 톡 누르면 바로 뜻·발음이 떠요") : null,
       listenBox,
       q.passage && !isPart34 ? el("div", { class: "toeic-passage" + (subs.length > 1 ? " scroll" : ""), lang: "en" }, fmtBlanks(q.passage)) : null,
       scriptBox,
@@ -4885,11 +5784,13 @@ function stepQa(body) {
     renderCourse();
   };
 
+  const enFnd = isEnFoundation();
+
   // ---------- 화면 1: 원어민 질문 듣기 (스크롤 없이 1화면 집중!) ----------
   if (phase === "ask") {
-    const askAgain = () => {
+    const askAgain = (fast = false) => {
       cf.setMood("ask", "speaking");
-      speak(q.q_ja, { onEnd: () => cf.setMood("listen", "") });
+      speak(q.q_ja, { slow: enFnd && !fast, onEnd: () => cf.setMood("listen", "") });
     };
     const cf = coachVideoFrame({
       coach,
@@ -4898,13 +5799,13 @@ function stepQa(body) {
       subJa: q.q_ja,
       subKo: q.q_ko,
       maskedSub: false,
-      onReplay: askAgain,
-      onSwitchCoach: () => askAgain(),
+      onReplay: () => askAgain(false),
+      onSwitchCoach: () => askAgain(false),
     });
     const qIdx = CR.i;
     setTimeout(() => {
       if (currentView === "course" && !COURSE_AWAY && CR?.i === qIdx && (CR?.qaPhase || "ask") === "ask") {
-        askAgain();
+        askAgain(false);
       }
     }, 240);
 
@@ -4915,16 +5816,37 @@ function stepQa(body) {
         onclick: () => goQaIdx(qi),
       }))));
 
+    // 영어 입문·기초 전용: 질문 첫 2단어 신호 + 앞에서부터 청크 끊어 듣기
+    const qCue = enFnd ? enQuestionCue(q.q_ja) : null;
+    const qChunks = enFnd ? splitEnChunks(q.q_ja) : [];
+    const enCueBox = enFnd && (qCue || qChunks.length >= 2)
+      ? el("div", { class: "en-qa-cue" },
+          qCue ? el("div", { class: "eqc-top" },
+            el("span", { class: "eqc-head", lang: "en" }, `🎯 "${qCue.head} ~?"`),
+            el("span", { class: "eqc-tip" }, `${qCue.tip} · 짝꿍: ${qCue.pair}`)) : null,
+          qChunks.length >= 2 ? el("div", { class: "en-chunk-strip", style: "margin:4px 0 0" },
+            qChunks.map((ch, ci) => el("button", {
+              type: "button",
+              class: `en-chk-pill r${ci % 4}`,
+              lang: "en",
+              title: "앞에서부터 끊어 듣기",
+              onclick: () => speak(ch, { slow: true }),
+            }, ch))) : null)
+      : null;
+
     body.className = "step-fill-body";
     put(body,
       qaTop,
       el("div", { class: "qa-ask-stage" },
         cf.el,
+        LANG === "en" ? el("div", { class: "tap-word-tip" }, "💡 위 질문에서 모르는 영어 단어를 톡 누르면 바로 뜻·발음이 떠요") : null,
+        enCueBox,
         el("div", { class: "qa-ask-hint" },
           el("span", { class: "spk-hint-tag" }, "답변 힌트"),
           el("span", {}, q.hint_ko || "질문을 잘 듣고 아래 버튼을 눌러 대답해 보세요"))),
       el("div", { class: "row-btns step-bottom-bar" },
-        el("button", { class: "secondary", onclick: askAgain }, "🔊 다시 듣기"),
+        el("button", { class: "secondary", onclick: () => askAgain(false) }, enFnd ? "🐢 천천히 듣기" : "🔊 다시 듣기"),
+        enFnd ? el("button", { class: "secondary", onclick: () => askAgain(true) }, "🔊 원속도") : null,
         el("button", { class: "primary", style: "margin-top:0", onclick: () => { stopSpeak(); CR.qaPhase = "answer"; saveCR(); renderCourse(); } }, "🎙 대답하기 ▶")));
     return;
   }
@@ -4933,10 +5855,10 @@ function stepQa(body) {
   const maskPref = getPref("qaMaskMode", "cloze");
   const qStrip = el("div", { class: "qa-q-strip" },
     el("button", { type: "button", class: "qa-q-back", onclick: () => { stopSpeak(); if (rec) { try { rec.abort(); } catch {} } CR.qaPhase = "ask"; saveCR(); renderCourse(); } }, "‹ 질문"),
-    el("button", { type: "button", class: "qa-q-txt", onclick: () => speak(q.q_ja) },
+    el("button", { type: "button", class: "qa-q-txt", onclick: () => speak(q.q_ja, { slow: enFnd }) },
       el("b", { lang: LANG }, q.q_ja),
       q.q_ko ? el("span", {}, q.q_ko) : null),
-    el("button", { type: "button", class: "vl-sp", title: "질문 다시 듣기", onclick: () => speak(q.q_ja) }, "🔊"));
+    el("button", { type: "button", class: "vl-sp", title: "질문 다시 듣기", onclick: () => speak(q.q_ja, { slow: enFnd }) }, "🔊"));
 
   const modeBar = el("div", { class: "spk-mode-bar clean qa-mode-3", title: "답변 유도 방식" }, [
     ["open", "🗣 보고 대답"],
@@ -4944,10 +5866,24 @@ function stepQa(body) {
     ["blind", "⚡ 백지 자유 대답"],
   ].map(([k, t]) => el("button", { type: "button", class: maskPref === k ? "on" : "", onclick: () => { setPref("qaMaskMode", k); renderCourse(); } }, t)));
 
+  // 영어 입문·기초 전용: 백지 공포 방지 답변 시작 뼈대 칩
+  const starterRow = enFnd
+    ? el("div", { class: "en-starter-row" },
+        el("span", { class: "esr-lb" }, "🛟 답변 뼈대"),
+        ...enStarterChips(q.q_ja, q.model_ja).map((st) => el("button", {
+          type: "button",
+          class: "esr-chip",
+          lang: "en",
+          title: "눌러서 발음 들어 보기",
+          onclick: () => speak(st.replace(/\.+$/, "").trim(), { slow: true }),
+        }, st)))
+    : null;
+
   body.className = "step-fill-body";
   put(body,
     qStrip,
     modeBar,
+    starterRow,
     speakDrillCard({
       target: q.model_ja,
       reading: q.model_reading || "",
@@ -5002,7 +5938,8 @@ function stepQa(body) {
               starBtn({ text: q.model_ja, reading: q.model_reading || "", meaning_ko: q.hint_ko || "", kind: "sentence" })),
             ok ? el("div", { class: "spk-stage", style: "min-height:48px;padding:8px 0" }, doneSent) : pronDiff(q.model_ja, said, q.model_reading || "").node,
             LANG === "ja" && q.model_reading ? el("div", { class: "spk-reading" }, q.model_reading) : null,
-            el("div", { class: "spk-compare" }, sp, myAudioBtn(audioUrl, "▶ 내 발음")),
+            el("div", { class: "spk-compare" }, sp),
+            pronSelfCheckBar(q.model_ja, audioUrl),
             !ok ? el("div", { class: "note", lang: LANG, style: "text-align:center" }, "내 대답: " + (said || "(무응답)")) : null,
             !ok && said ? altCard(q.model_ja, said, q.hint_ko || q.q_ko, (v) => {
               if (v !== "ok_alt") return;
@@ -5026,7 +5963,7 @@ function stepTalk(body) {
     el("div", { class: "note tip" }, "오늘 문형과 표현을 3번 쓰면 미션 완료. 끝내기를 누르면 이 화면으로 돌아와요.")),
     el("button", { class: "primary", onclick: () => {
       CR.inTalk = true; saveCR();
-      start("talk", "course:" + CR.day, { coursePkg: { talk: CR.pkg.talk, pattern: CR.pkg.pattern, expressions: (CR.pkg.expressions || []).slice(0, 6) } });
+      start("talk", "course:" + CR.day, { coursePkg: { talk: CR.pkg.talk, pattern: CR.pkg.pattern, expressions: (CR.pkg.expressions || []).slice(0, 6), words: (CR.pkg.words || []).slice(0, 10) } });
     } }, "회화 시작"),
     el("button", { class: "secondary", style: "width:100%;margin-top:8px", onclick: nextStep }, "건너뛰기"));
 }
@@ -5036,6 +5973,13 @@ async function stepDone(body) {
   try {
     const r = await api("/api/course/complete", { method: "POST", body: JSON.stringify({ n: CR.day, score: CR.score, pass: true }) });
     S.course = r.course; if (r.xp) S.xp = r.xp;
+    if (r.vocabAdded > 0) {
+      api("/api/vocab/state", { method: "POST", body: "{}" }).then((x) => {
+        VB = x;
+        SAVED = new Set((x.saved || []).map((i) => i.w));
+        SAVED_IDS = new Map((x.saved || []).map((i) => [i.w, i.id]));
+      }).catch(() => {});
+    }
     renderTop();
     const day = CR.day, score = CR.score, donePkg = CR.pkg;
     const pat = donePkg?.pattern || {};
@@ -5044,6 +5988,7 @@ async function stepDone(body) {
       el("div", { class: "card" },
         el("div", { class: "report-top" }, el("div", { class: "stamp g-S" }, "✓"),
           el("div", {}, el("div", { class: "big" }, `${day}회차 완료 🎉`), el("div", { class: "sub" }, `+${score}점 · 이번 주 ${weekStats(S.course).now}/${S.course.perWeek}회${r.blockEnd ? " · 4주 끝! 코스 화면에서 진단을 봐 주세요" : ""}`))),
+        r.vocabAdded > 0 ? el("div", { class: "note good", style: "margin-top:8px" }, `📚 오늘 핵심 표현·필수 단어 +${r.vocabAdded}개가 단어장 복습(SRS)에 자동 등록됐어요! 내일부터 단어장 시험·복습에서 다시 만나요.`) : null,
         spokenStatsEl()),
       el("div", { class: "card qa-sum-card" },
         el("div", { class: "lab blue" }, `📋 ${day}회차 오늘 공부한 핵심 정리`),
@@ -5876,6 +6821,50 @@ function buildMyVocabItems() {
       wrong: Number(s.wrong || 0),
     });
   }
+  for (const x of (VB?.courseItems || [])) {
+    const w = String(x.w || "").trim();
+    if (!w || seen.has(w)) continue;
+    seen.add(w);
+    const s = stats[w] || {};
+    out.push({
+      key: w,
+      w,
+      r: x.r || "",
+      m: x.m || "",
+      ex: x.ex_ja || "",
+      exKo: x.ex_ko || "",
+      src: "course",
+      level: x.level || "코스",
+      kind: x.kind || "vocab",
+      due: x.due || "",
+      savedId: x.id,
+      weakId: null,
+      ok: Math.max(Number(s.ok || 0), Number(x.right || 0)),
+      wrong: Math.max(Number(s.wrong || 0), Number(x.wrong || 0)),
+    });
+  }
+  for (const x of (VB?.bankItems || [])) {
+    const w = String(x.w || "").trim();
+    if (!w || seen.has(w)) continue;
+    seen.add(w);
+    const s = stats[w] || {};
+    out.push({
+      key: w,
+      w,
+      r: x.r || "",
+      m: x.m || "",
+      ex: x.ex_ja || "",
+      exKo: x.ex_ko || "",
+      src: "bank",
+      level: x.level || "단어장",
+      kind: x.kind || "vocab",
+      due: x.due || "",
+      savedId: x.id,
+      weakId: null,
+      ok: Math.max(Number(s.ok || 0), Number(x.right || 0)),
+      wrong: Math.max(Number(s.wrong || 0), Number(x.wrong || 0)),
+    });
+  }
   for (const x of (S?.weak || [])) {
     if (x.mastered) continue;
     const w = String(x.text || "").trim();
@@ -5905,6 +6894,7 @@ function filteredMyVocab(all) {
   const list = all.filter((c) => {
     if (VW.filter === "hot") return c.wrong >= 2;
     if (VW.filter === "saved") return c.src === "saved";
+    if (VW.filter === "course") return c.src === "course";
     if (VW.filter === "weak") return c.src === "weak";
     return true;
   });
@@ -5944,7 +6934,7 @@ function matchKoreanMeaning(rawAns, meaningKo) {
 function matchTargetWord(rawAns, it) {
   const ans = String(rawAns || "").trim();
   if (!ans) return false;
-  const norm = (s) => String(s || "").toLowerCase().replace(/[\s.,!?~()\[\]'"·\-。、！？]/g, "");
+  const norm = (s) => LANG === "ja" ? normJaStr(s) : String(s || "").toLowerCase().replace(/[\s.,!?~()\[\]'"·\-。、！？]/g, "");
   const na = norm(ans);
   if (na && (na === norm(it.w) || (it.r && na === norm(it.r)))) return true;
   const jg = judgeSpeech(it.w, ans, it.r || "", 72);
@@ -6244,6 +7234,7 @@ function vocabTestRun(root) {
               el("div", {}, el("div", { class: "vt-word-ans", lang: LANG }, vc.w), vc.r ? el("div", { class: "vt-rd", lang: LANG }, vc.r) : null),
               el("button", { type: "button", class: "vt-ico-btn", onclick: () => speak(vc.w) }, "🔊")),
         vc.ex ? el("div", { class: "vt-ex", lang: LANG }, vc.ex) : null,
+        !isMeaningQ && res.state !== "ok" ? pronSelfCheckBar(vc.w) : null,
         res.reQueued ? el("div", { class: "vt-requeue" }, "🔁 꼭 맞힐 수 있게 뒤에서 한 번 더 출제돼요") : null)
     : null;
 
@@ -6421,7 +7412,7 @@ function renderWeak() {
       el("div", { class: "vhub-grid2" },
         el("button", { class: "vhub-mini-card", onclick: startVocabToday },
           el("div", { class: "vm-top" }, el("span", { class: "vm-ico" }, "📚"), el("b", {}, "오늘의 단어")),
-          el("span", { class: "vm-sub" }, `새 단어 ${v.newPerDay}개 익히고 3초 말하기`)),
+          el("span", { class: "vm-sub" }, `새 단어 ${v.newPerDay}개 · 코스 스피킹·회화 자동 연동`)),
         el("button", { class: "vhub-mini-card", onclick: () => startCombo(10) },
           el("div", { class: "vm-top" }, el("span", { class: "vm-ico" }, "🧩"), el("b", {}, "문형 × 단어")),
           el("span", { class: "vm-sub" }, "배운 문형에 단어 끼워 10문장"))),
@@ -6454,6 +7445,7 @@ function renderWeak() {
     el("div", { class: "vl-filters" }, [
       ["all", `전체 ${myItems.length}`],
       ["hot", `🔥 취약 ${hotCount}`],
+      ["course", `🎓 코스 ${myItems.filter((c) => c.src === "course").length}`],
       ["saved", `⭐ 저장 ${myItems.filter((c) => c.src === "saved").length}`],
       ["weak", `📝 약점 ${myItems.filter((c) => c.src === "weak").length}`],
     ].map(([k, t]) => el("button", {
@@ -6502,7 +7494,7 @@ function renderWeak() {
             ? el("span", { class: "vt-stat-pill warn" }, "😅 1회 오답")
             : c.ok >= 3
               ? el("span", { class: "vt-stat-pill ok" }, `✅ ${c.ok}회 마스터`)
-              : el("span", { class: "vt-stat-pill" }, c.src === "saved" ? "⭐ 저장" : "📝 약점");
+              : el("span", { class: "vt-stat-pill" }, c.src === "saved" ? "⭐ 저장" : c.src === "course" ? `🎓 ${c.level || "코스"}` : c.src === "bank" ? `📚 ${c.level || "단어장"}` : "📝 약점");
         const sp = el("button", { type: "button", class: "vl-sp", onclick: (e) => { e.stopPropagation(); speak(c.w, { btn: sp }); } }, "🔊");
         const del = el("button", {
           type: "button",
@@ -6511,8 +7503,12 @@ function renderWeak() {
           onclick: async (e) => {
             e.stopPropagation();
             if (c.savedId) {
-              const r = await api("/api/vocab/unsave", { method: "POST", body: JSON.stringify({ id: c.savedId }) });
-              VB.vocab = r.vocab; VB.saved = VB.saved.filter((y) => y.id !== c.savedId); SAVED.delete(c.w);
+              const r = await api("/api/vocab/unsave", { method: "POST", body: JSON.stringify({ id: c.savedId, text: c.w }) });
+              VB.vocab = r.vocab;
+              VB.saved = (VB.saved || []).filter((y) => y.id !== c.savedId);
+              VB.courseItems = (VB.courseItems || []).filter((y) => y.id !== c.savedId);
+              VB.bankItems = (VB.bankItems || []).filter((y) => y.id !== c.savedId);
+              SAVED.delete(c.w); SAVED_IDS.delete(c.w); syncStarButtons(c.w, false);
               delete VW.selected[c.key];
               renderWeak();
             } else if (c.weakId && confirm("이 약점 표현을 지울까요?")) {
@@ -6662,7 +7658,8 @@ function smartReviewRun(root) {
               starBtn({ text: it.word || it.text, reading: it.reading, meaning_ko: it.ko, kind: "sentence" })),
             ok ? el("div", { class: "spk-stage", style: "min-height:64px" }, doneSent) : pronDiff(it.text, said, it.reading).node,
             LANG === "ja" && it.reading ? el("div", { class: "spk-reading" }, it.reading) : null,
-            el("div", { class: "spk-compare" }, sp, slow, myAudioBtn(audioUrl, "▶ 내 발음")),
+            el("div", { class: "spk-compare" }, sp, slow),
+            pronSelfCheckBar(it.text, audioUrl),
             it.ko ? el("div", { class: "spk-hint-row" }, el("span", { class: "spk-hint-tag" }, "Hint"), el("span", {}, it.ko)) : null,
             !ok ? el("div", { class: "note", lang: LANG, style: "text-align:center" }, "내 말: " + (said || "(무응답)")) : null,
             el("div", { class: "row-btns", style: "margin-top:12px" }, retryBtn, nextBtn)));
@@ -6783,7 +7780,8 @@ function vocabQuiz(root) {
       diff ? diff.node : null,
       !ok && said && how.spoken ? pronTipCard(w.w, said, w.r || "") : null,
       w.ex_ja ? el("div", { class: "model", lang: LANG }, w.ex_ja, el("div", { class: "note" }, w.ex_ko)) : null,
-      el("div", { class: "model-tools", style: "justify-content:center" }, sp, myAudioBtn(audioUrl, "🎙 내 발음"), starBtn({ text: w.w, reading: w.r, meaning_ko: w.m, ex_ja: w.ex_ja, ex_ko: w.ex_ko }))),
+      el("div", { class: "model-tools", style: "justify-content:center" }, sp, starBtn({ text: w.w, reading: w.r, meaning_ko: w.m, ex_ja: w.ex_ja, ex_ko: w.ex_ko })),
+      pronSelfCheckBar(w.ex_ja || w.w, audioUrl)),
       el("button", { class: "primary", onclick: () => { stopSpeak(); stopMyAudio(); renderWeak(); } }, "다음"));
     speak(w.w);
   } }));
