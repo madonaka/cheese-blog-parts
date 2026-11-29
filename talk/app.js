@@ -2625,6 +2625,7 @@ function renderCourse() {
     next ? [el("div", { class: "h" }, "다음 회차 미리 보기"), el("div", { class: "card" }, el("b", { lang: LANG }, next.pattern), el("div", { class: "note" }, next.pattern_ko + " · " + next.focus_ko))] : null,
     el("div", { class: "row-btns" },
       el("button", { class: "secondary", onclick: () => { const box = perWeekPicker(async (n) => { try { const r = await api("/api/course/per-week", { method: "POST", body: JSON.stringify({ perWeek: n }) }); S.course = r.course; toast(`주 ${n}회로 바꿨어요`); } catch (e) { toast(e.message); } renderCourse(); }, co.perWeek); root.append(box); box.scrollIntoView({ behavior: "smooth" }); } }, `주 ${co.perWeek}회 · 바꾸기`),
+      el("button", { class: "secondary", onclick: async () => { if (!confirm(`${co.name}을 1회차부터 최신 업데이트 커리큘럼·자료로 새로 시작할까요?\n(기존 XP·단어장·성적표 기록은 그대로 유지돼요)`)) return; await beginCourse(co.key, co.perWeek); } }, "🔄 1회차부터 새로"),
       el("button", { class: "secondary", onclick: async () => { if (!confirm("코스를 그만두고 반을 다시 고를까요? (지난 기록은 남아요)")) return; await api("/api/course/quit", { method: "POST", body: "{}" }); S.course = null; CR = null; saveCR(); renderCourse(); } }, "반 바꾸기")));
 }
 
@@ -4401,9 +4402,11 @@ function stepPattern(body) {
   sentBox.classList.remove("open");
 
   const out = el("div", { class: "pat-match-out" }, isDone ? "⭕ 통과 완료! (+5점)" : "");
+  const patRecSlot = el("div");
   const pronSlot = el("div", { class: "pat-pron-slot" });
-  const sp = el("button", { type: "button", class: "vt-ico-btn", title: "정상 속도", onclick: () => speak(activeSpeakText, { btn: sp }) }, "🔊");
-  const slow = el("button", { type: "button", class: "vt-ico-btn", title: "천천히 (0.8x)", onclick: () => speak(activeSpeakText, { slow: true, btn: slow }) }, "🐢");
+  const stopPatRecIfOn = () => { if (rec) { try { rec.abort(); } catch {} } };
+  const sp = el("button", { type: "button", class: "vt-ico-btn", title: "정상 속도", onclick: () => { stopPatRecIfOn(); speak(activeSpeakText, { btn: sp }); } }, "🔊");
+  const slow = el("button", { type: "button", class: "vt-ico-btn", title: "천천히 (0.8x)", onclick: () => { stopPatRecIfOn(); speak(activeSpeakText, { slow: true, btn: slow }); } }, "🐢");
 
   const markCardDone = (pct) => {
     pronSlot.replaceChildren();
@@ -4440,7 +4443,7 @@ function stepPattern(body) {
         const bar = pronSelfCheckBar(activeSpeakText);
         if (bar) pronSlot.replaceChildren(bar);
       }
-    }, activeSpeakText === cur.ja ? cur.reading : "", activeSpeakText === cur.ja ? sentBox : null, patKeys),
+    }, activeSpeakText === cur.ja ? cur.reading : "", activeSpeakText === cur.ja ? sentBox : null, patKeys, { recBarSlot: patRecSlot }),
   }, isDone ? "🎙 한 번 더 말하기" : "🎙 따라 말하기");
 
   const goCard = (nextIdx) => {
@@ -4596,7 +4599,7 @@ function stepPattern(body) {
     enModeBar,
     el("div", { class: "pat-focus-center" }, ...centerBody),
     el("div", { class: "pat-focus-bottom" },
-      out,
+      el("div", { class: "spkc-live-slot" }, out, patRecSlot),
       el("div", { class: "pat-focus-dock" }, sp, slow, sh)),
     el("div", { class: "vt-card-nav" },
       el("button", { type: "button", disabled: idx <= 0, onclick: () => goCard(idx - 1) }, "‹ 이전 문장"),
@@ -4613,6 +4616,17 @@ function stepPattern(body) {
     el("div", { class: "row-btns step-bottom-bar" },
       el("button", { class: "secondary", onclick: prevStep }, "← 표현·단어"),
       el("button", { class: "primary", style: "margin-top:0", onclick: nextStep }, "다음: ⚡ 집중 스피킹 ▶")));
+
+  // 패턴 연습 문장 진입 시 원어민 정석 발음을 먼저 자동으로 들려주고 따라 말하도록 유도 (어순 조립 모드 제외)
+  if (patMode !== "chunk") {
+    const curIdx = idx;
+    const speakTarget = activeSpeakText;
+    setTimeout(() => {
+      if (currentView === "course" && !COURSE_AWAY && CR && stepsOf()[CR.step]?.[0] === "pattern" && CR.i === curIdx && !rec) {
+        speak(speakTarget, { slow: enFnd, btn: sp });
+      }
+    }, 220);
+  }
 }
 
 // 일반 회차는 방금 배운 문형+표현+단어를 50문장까지 바로 쏟아내는 코스 내장 폭격 드릴, 주간 시험은 AI 엄격 채점
@@ -8117,15 +8131,55 @@ $("#micBtn").addEventListener("click", () => {
 });
 
 // 따라 말하기: 모범 답안을 말해 보고 실시간 파란색 카라오케로 칠하며 발음 일치율을 보여 준다. API 안 씀.
-function shadowing(target, btn, out, onScore, reading = "", hostEl = null, keys = []) {
+// 녹음 중 [↺ 지우고 다시 말하기] / [✕ 취소] 버튼도 함께 제공!
+function shadowing(target, btn, out, onScore, reading = "", hostEl = null, keys = [], { recBarSlot = null } = {}) {
   if (rec) { rec.stop(); return; }
   if (!SR) { toast("이 브라우저는 음성 인식이 안 돼요."); return; }
-  const kar = hostEl ? mountKaraoke(hostEl, target, { reading, keys, maskMode: "open" }) : null;
+  let kar = hostEl ? mountKaraoke(hostEl, target, { reading, keys, maskMode: "open" }) : null;
   if (hostEl) { hostEl.classList.remove("spk-done", "done"); hostEl.classList.add("spk-live"); }
+  const origLabel = btn.dataset.origLabel || btn.textContent;
+  btn.dataset.origLabel = origLabel;
   btn.classList.add("on");
   btn.textContent = "⏹ 다 했으면 누르기";
   $("#liveText").dataset.text = "";
   setMicUI(true);
+
+  let aborted = false;
+  const clearRecBar = () => {
+    if (recBarSlot) recBarSlot.replaceChildren();
+    else recBar.remove();
+  };
+  const recBar = el("div", { class: "spk-rec-bar", style: "margin-top:2px" },
+    el("button", {
+      type: "button",
+      class: "spk-rec-btn retry",
+      onclick: (e) => {
+        e.stopPropagation();
+        if (!rec) return;
+        rec.resetText?.(target, reading);
+        if (hostEl) {
+          kar = mountKaraoke(hostEl, target, { reading, keys, maskMode: "open" });
+          hostEl.classList.remove("spk-done", "done");
+          hostEl.classList.add("spk-live");
+        }
+        $("#liveText").textContent = "처음부터 다시 말해 보세요";
+        $("#liveText").dataset.text = "";
+        out.textContent = "🎤 처음부터 다시 말해 보세요…";
+      },
+    }, "↺ 지우고 다시 말하기"),
+    el("button", {
+      type: "button",
+      class: "spk-rec-btn cancel",
+      onclick: (e) => {
+        e.stopPropagation();
+        aborted = true;
+        clearRecBar();
+        if (rec) try { rec.abort(); } catch {}
+      },
+    }, "✕ 취소"));
+  if (recBarSlot) recBarSlot.replaceChildren(recBar);
+  else if (out?.parentNode) out.insertAdjacentElement("afterend", recBar);
+
   startRec({
     expect: target,
     expectReading: reading,
@@ -8139,9 +8193,18 @@ function shadowing(target, btn, out, onScore, reading = "", hostEl = null, keys 
       }
     },
     onFinal: (t, audioUrl) => {
+      clearRecBar();
       btn.classList.remove("on");
-      btn.textContent = "🎙 다시 따라 말하기";
+      btn.textContent = aborted ? origLabel : "🎙 다시 따라 말하기";
       if (hostEl) hostEl.classList.remove("spk-live", "open");
+      if (aborted) {
+        if (hostEl) {
+          mountKaraoke(hostEl, target, { reading, keys, maskMode: "open" });
+          hostEl.classList.remove("open", "spk-live", "spk-done");
+        }
+        out.textContent = "";
+        return;
+      }
       if (!t) { out.textContent = ""; return; }
       const pct = similarity(target, t, reading);
       out.textContent = `일치 ${pct}%` + (pct >= 90 ? " 완벽!" : pct >= 70 ? " 좋아요" : "");
@@ -8153,7 +8216,7 @@ function shadowing(target, btn, out, onScore, reading = "", hostEl = null, keys 
       } else if (kar) {
         kar.update(t);
       }
-      if (audioUrl && out.parentNode) {
+      if (audioUrl && out.parentNode && !recBarSlot) {
         const prev = out.nextElementSibling;
         if (prev?.dataset?.shadowAudio) prev.remove();
         const pb = myAudioBtn(audioUrl, "🎙 내 발음");
