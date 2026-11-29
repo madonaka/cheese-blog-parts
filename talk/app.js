@@ -627,7 +627,8 @@ function resolveTtsVoice(clean, voice = ttsVoice()) {
 }
 function gttsRate(slow = false) {
   const lv = M?.LEVELS?.[(S?.current?.level || pick.level || 1) - 1] || { rate: 1 };
-  return Math.max(0.5, Math.min(2.2, slow ? 0.72 : lv.rate * speedMul() * envOf().rate));
+  const base = LANG === "en" ? Math.max(0.9, lv.rate || 1) : (lv.rate || 1);
+  return Math.max(0.65, Math.min(2.2, slow ? 0.8 : base * speedMul() * envOf().rate));
 }
 function gttsRemember(ck, url) {
   GTTS.mem.set(ck, url);
@@ -709,7 +710,7 @@ function unlockAudio() {
     else done();
   } catch {}
 }
-function gttsPlayUrl(url, { rate, slow = false, onEnd, onErr, gen }) {
+function gttsPlayUrl(url, { rate, slow = false, noNoise = false, onEnd, onErr, gen }) {
   if (gen !== GTTS.gen) return;
   const a = (GTTS.el ||= Object.assign(new Audio(), { preload: "auto" }));
   a.onended = a.onerror = null;
@@ -718,31 +719,32 @@ function gttsPlayUrl(url, { rate, slow = false, onEnd, onErr, gen }) {
   a.src = url;
   a.playbackRate = rate;
   a.defaultPlaybackRate = rate;
-  if (!slow) noiseOn();
+  if (!slow && !noNoise) noiseOn();
   a.onended = () => { if (gen !== GTTS.gen) return; a.onended = a.onerror = null; onEnd?.(); };
   a.onerror = () => { if (gen !== GTTS.gen) return; a.onended = a.onerror = null; onErr?.(); };
   const pr = a.play();
   if (pr && pr.catch) pr.catch((e) => { if (gen !== GTTS.gen) return; a.onended = a.onerror = null; onErr?.(e); });
 }
 
-function speakBrowser(text, { slow = false, btn = null, ttsLang = "", onEnd = null } = {}) {
+function speakBrowser(text, { slow = false, rate = 0, noNoise = false, btn = null, ttsLang = "", onEnd = null } = {}) {
   if (!("speechSynthesis" in window) || !text) { onEnd?.(); return; }
   try { speechSynthesis.cancel(); } catch {}
   const u = new SpeechSynthesisUtterance(text);
   const isKo = ttsLang === "ko";
+  const forced = rate > 0 ? Math.max(0.65, Math.min(1.6, rate)) : 0;
   if (isKo) {
     const koV = (speechSynthesis.getVoices() || []).find((x) => /^ko/i.test(x.lang));
     if (koV) u.voice = koV;
     u.lang = "ko-KR";
-    u.rate = Math.max(0.85, Math.min(1.4, slow ? 0.85 : speedMul()));
+    u.rate = forced || Math.max(0.85, Math.min(1.4, slow ? 0.85 : speedMul()));
   } else {
     const v = bestVoice();
     if (v) u.voice = v;
     u.lang = SPEECH;
     const lv = M.LEVELS[(S.current?.level || pick.level) - 1];
-    u.rate = Math.max(0.5, Math.min(2.6, slow ? 0.7 : lv.rate * speedMul() * envOf().rate));
+    u.rate = forced || Math.max(0.55, Math.min(2.6, slow ? 0.78 : lv.rate * speedMul() * envOf().rate));
     u.pitch = envOf().pitch;
-    if (!slow) noiseOn();
+    if (!slow && !noNoise) noiseOn();
   }
   speakingBtn?.classList.remove("speaking");
   speakingBtn = btn;
@@ -753,12 +755,12 @@ function speakBrowser(text, { slow = false, btn = null, ttsLang = "", onEnd = nu
   speechSynthesis.speak(u);
 }
 
-function speak(text, { slow = false, btn = null, voice = undefined, ttsLang = "", onEnd = null } = {}) {
+function speak(text, { slow = false, rate = 0, noNoise = false, btn = null, voice = undefined, ttsLang = "", onEnd = null } = {}) {
   if (!text) { onEnd?.(); return; }
   if (AP.playing) plPause();
   if (LA.el && !LA.el.paused) audioStop();
   stopSpeak();
-  if (!useGoogleTts()) return speakBrowser(text, { slow, btn, ttsLang, onEnd });
+  if (!useGoogleTts()) return speakBrowser(text, { slow, rate, noNoise, btn, ttsLang, onEnd });
   const gen = GTTS.gen;
   speakingBtn = btn;
   btn?.classList.add("speaking");
@@ -767,14 +769,17 @@ function speak(text, { slow = false, btn = null, voice = undefined, ttsLang = ""
     btn?.classList.remove("speaking");
     if (speakingBtn === btn) speakingBtn = null;
     noiseOff();
-    speakBrowser(text, { slow, btn, ttsLang, onEnd });
+    speakBrowser(text, { slow, rate, noNoise, btn, ttsLang, onEnd });
   };
-  const rate = ttsLang === "ko" ? Math.max(0.85, Math.min(1.4, slow ? 0.85 : speedMul())) : gttsRate(slow);
+  const effRate = rate > 0
+    ? Math.max(0.65, Math.min(1.6, rate))
+    : (ttsLang === "ko" ? Math.max(0.85, Math.min(1.4, slow ? 0.85 : speedMul())) : gttsRate(slow));
   fetchTtsUrl(text, voice, ttsLang).then((url) => {
     if (gen !== GTTS.gen) return;
     gttsPlayUrl(url, {
-      rate,
+      rate: effRate,
       slow: slow || ttsLang === "ko",
+      noNoise,
       gen,
       onEnd: () => { btn?.classList.remove("speaking"); if (speakingBtn === btn) speakingBtn = null; noiseOff(); onEnd?.(); },
       onErr: fallback,
@@ -2401,7 +2406,9 @@ const stepsOf = () => {
       ? [["test", "주간 말하기 시험"], ["toeic", "⏱ 토익 미니 테스트"], ["talk", "미니 회화"], ["done", "완료"]]
       : [["test", "주간 시험"], ["talk", "미니 회화"], ["done", "완료"]];
   }
-  const s2 = [["lecture", "🎬 원어민 직강"], ["prep", "📚 표현·단어"], ["pattern", "🗣️ 패턴 연습"], ["drills", "⚡ 집중 스피킹"]];
+  const s2 = LANG === "en"
+    ? [["prep", "📚 표현·단어"], ["lecture", "🎯 핵심 레슨"], ["pattern", "🗣️ 패턴 연습"], ["drills", "⚡ 집중 스피킹"]]
+    : [["lecture", "🎬 원어민 직강"], ["prep", "📚 표현·단어"], ["pattern", "🗣️ 패턴 연습"], ["drills", "⚡ 집중 스피킹"]];
   if (CR?.pkg?.toeic?.length) s2.push(["toeic", "📝 토익"]);
   return [...s2, ["qa", "🎥 원어민 Q&A"], ["talk", "미니 회화"], ["review", "복습"], ["done", "완료"]];
 };
@@ -2780,7 +2787,8 @@ function coachVideoFrame({ coach = activeCoach(), mood = "ask", subJa = "", subK
   };
 
   let subHidden = !!maskedSub;
-  const subJaEl = el("div", { class: "cs-ja", lang: LANG }, formatSubLines(subJa, true));
+  const initJaKo = /[가-힣]/.test(subJa || "");
+  const subJaEl = el("div", { class: "cs-ja" + (initJaKo ? " is-ko" : ""), lang: initJaKo ? "ko" : LANG }, formatSubLines(subJa, !initJaKo));
   const subKoEl = el("div", { class: "cs-ko" }, formatSubLines(subKo, false));
   const subInner = el("div", { class: "vp-sub-inner" }, subJaEl, subKoEl);
   const subDotsEl = el("div", { class: "vp-sub-dots", hidden: true });
@@ -2852,7 +2860,10 @@ function coachVideoFrame({ coach = activeCoach(), mood = "ask", subJa = "", subK
   let lastSubKey = `${subJa}|${subKo}`;
   function setSubtitle(ja, ko = "") {
     const nextKey = `${ja || ""}|${ko || ""}`;
-    subJaEl.textContent = formatSubLines(ja, true);
+    const isKoJa = /[가-힣]/.test(ja || "");
+    subJaEl.lang = isKoJa ? "ko" : LANG;
+    subJaEl.classList.toggle("is-ko", isKoJa);
+    subJaEl.textContent = formatSubLines(ja, !isKoJa);
     subKoEl.textContent = formatSubLines(ko, false);
     if (modeVar !== "strip") subBar.hidden = !ja && !ko;
     if (modeVar === "call" && nextKey !== lastSubKey) {
@@ -3390,7 +3401,7 @@ function speakDrillCard({ target, reading = "", ko = "", stageLabel = "", maskMo
     const blindStage = el("div", { class: "spkc-blind-box" }, blindSub, blindKo, blindNote);
     const openStage = el("div", { class: "spkc-open-box" },
       sentHost,
-      maskMode === "open" && LANG === "ja" && reading ? el("div", { class: "spk-reading" }, reading) : null,
+      maskMode === "open" && reading ? el("div", { class: "spk-reading" }, LANG === "en" ? `👂 ${reading}` : reading) : null,
       ko ? el("div", { class: "spk-hint-row", style: "margin-top:8px" }, el("span", { class: "spk-hint-tag" }, "Hint"), el("span", {}, ko)) : null);
     if (isBlind) openStage.hidden = true;
     let blindHintStep = 0;
@@ -3633,14 +3644,434 @@ function renderDay(root) {
   ({ lecture: stepLecture, prep: stepPrep, pattern: stepPattern, drills: stepDrills, test: stepDrills, expr: stepCards, words: stepCards, trans: stepTrans, toeic: stepToeic, qa: stepQa, talk: stepTalk, review: stepCards, done: stepDone })[key](body, key);
 }
 
-// ---------- 1단계: 🎬 1타 원어민 직강 개념 강의 (100% 목표 언어 음성 + 실시간 한국어 자막 + 비교/구어체 칠판) ----------
-function stepLecture(body) {
+// ---------- 1단계: 영어 스픽(Speak) 스타일 인터랙티브 핵심 레슨 (5초 1장 치트시트 + 바로 입으로 붙이기 4스텝) ----------
+// 수동 TTS 슬라이드 낭독·한영 속도 불일치·자동 스크롤을 완전히 폐지하고,
+// "눈으로 5초 핵심 이해 → 원어민 정속 듣기 → 즉시 내가 따라 말하기 4스텝(대표→교정→응용→블라인드 즉답)"으로 실전 체화!
+let CR_EN_LEC_FETCHED_KEY = "";
+function prefetchEnCheatSheet() {
+  if (LANG !== "en" || !CR?.pkg || CR.pkg.test || CR_LEC_LOADING) return;
+  const fetchKey = `${CR.key}:${CR.day}`;
+  if (Number(CR.pkg.lecture?.v || 0) >= 3 || CR_EN_LEC_FETCHED_KEY === fetchKey) return;
+  CR_EN_LEC_FETCHED_KEY = fetchKey;
+  const runDay = CR.day;
+  CR_LEC_LOADING = true;
+  api("/api/course/lecture", { method: "POST", body: JSON.stringify({ n: runDay, force: false }) })
+    .then((r) => {
+      if (!CR || CR.day !== runDay) return;
+      const sl = (r.lecture?.slides || []).filter((s) => s && (s.wrong_ex || s.blocks?.length || s.sounds?.length || s.forms?.length || s.lines?.length));
+      if (sl.length) {
+        CR.pkg.lecture = { v: Number(r.lecture?.v || 1), slides: sl, generatedAt: r.lecture?.generatedAt || "" };
+        saveCR();
+        if (currentView === "course" && stepsOf()[CR.step]?.[0] === "lecture" && (CR.subPhase || "brief") === "brief") {
+          renderCourse();
+        }
+      }
+    })
+    .catch(() => {})
+    .finally(() => { CR_LEC_LOADING = false; });
+}
+function stepEnSpeakLesson(body) {
   const p = CR.pkg;
   const pat = p.pattern || { form: "", meaning_ko: "", explain_ko: "", examples: [] };
   const exprs = (p.expressions || []).slice(0, 5);
-  const words = (p.words || []).slice(0, 5);
+  const drills = p.drills || [];
   const patKeys = extractPatternKeys(pat.form);
   const coach = activeCoach();
+  const curCourseMeta = (S?.courseMeta?.COURSES || []).find((x) => x.key === (CR?.key || S?.course?.key));
+  const isToeicCourse = !!curCourseMeta?.toeic;
+  const LEC_SPEEDS = [0.85, 1, 1.15, 1.3];
+  const curSpd = () => Number(getPref("aiSpeed", "1")) || 1;
+  const enBaseRate = isEnFoundation() ? 0.94 : 0.98;
+  const speakEnClean = (txt, { slow = false, btn = null, onEnd = null } = {}) => {
+    const rate = slow ? 0.80 : Math.max(0.75, Math.min(1.5, enBaseRate * curSpd()));
+    speak(txt, { voice: activeCoach().voice === "m" ? "m" : "f", slow: false, noNoise: true, rate, btn, onEnd });
+  };
+
+  // 백그라운드에서 치트시트 보강 자료 조용히 로드 (1단계에서 이미 끝났으면 즉시 스킵!)
+  prefetchEnCheatSheet();
+
+  // 기존 pkg + lecture(있으면)에서 알맹이만 깔끔하게 추출
+  const lecSlides = Array.isArray(p.lecture?.slides) ? p.lecture.slides : [];
+  const slBlocksRaw = lecSlides.find((s) => Array.isArray(s?.blocks) && s.blocks.length)?.blocks || [];
+  const slCmp = lecSlides.find((s) => s?.wrong_ex && s?.right_ex) || null;
+  const slSounds = lecSlides.find((s) => Array.isArray(s?.sounds) && s.sounds.length)?.sounds || [];
+  const slForms = lecSlides.flatMap((s) => (Array.isArray(s?.forms) ? s.forms : [])).filter((f) => f && (f.casual || f.base));
+  const findReading = (enSent) => {
+    const low = String(enSent || "").toLowerCase().replace(/[^a-z0-9 ]/g, "").trim();
+    if (!low) return "";
+    const hitD = drills.find((d) => String(d.ja || "").toLowerCase().replace(/[^a-z0-9 ]/g, "").trim() === low && d.reading);
+    if (hitD) return hitD.reading;
+    const hitE = exprs.find((e) => low.includes(String(e.ja || "").toLowerCase().replace(/[^a-z0-9 ]/g, "").trim()) && e.reading);
+    return hitE ? `${hitE.ja} → ${hitE.reading}` : "";
+  };
+
+  // 스픽 스타일 4스텝 인터랙티브 말하기 미션 조립 (중복 제거)
+  const normKey = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const usedTargets = new Set();
+  const pickUnique = (candidates) => {
+    for (const c of candidates) {
+      const ja = String(c?.ja || "").trim();
+      if (!ja || ja.split(/\s+/).length < 2) continue;
+      const k = normKey(ja);
+      if (!k || usedTargets.has(k)) continue;
+      usedTargets.add(k);
+      return { ja, ko: String(c.ko || "").trim(), reading: String(c.reading || findReading(ja) || "").trim(), extra: c.extra || null };
+    }
+    return null;
+  };
+
+  const m1 = pickUnique([
+    ...(pat.examples || []).map((x) => ({ ja: x.ja, ko: x.ko })),
+    ...drills.map((d) => ({ ja: d.ja, ko: d.ko, reading: d.reading })),
+  ]) || { ja: pat.form || "Could you say that again?", ko: pat.meaning_ko || "다시 말해 줄래요?", reading: "" };
+
+  const m2 = pickUnique([
+    slCmp?.right_ex ? {
+      ja: slCmp.right_ex,
+      ko: slCmp.diff_ko || pat.examples?.[1]?.ko || pat.meaning_ko,
+      extra: { wrong: slCmp.wrong_ex, diff: slCmp.diff_ko },
+    } : null,
+    ...(pat.examples || []).slice(1).map((x) => ({ ja: x.ja, ko: x.ko })),
+    ...drills.map((d) => ({ ja: d.ja, ko: d.ko, reading: d.reading })),
+  ].filter(Boolean));
+
+  const m3 = pickUnique([
+    ...slForms.filter((f) => String(f.casual || "").trim().split(/\s+/).length >= 3).map((f) => ({
+      ja: f.casual,
+      ko: f.ko,
+      extra: { swap: f.base },
+    })),
+    ...exprs.filter((e) => e.example_ja).map((e) => ({
+      ja: e.example_ja,
+      ko: e.example_ko || e.meaning_ko,
+      reading: e.reading ? `${e.ja} → ${e.reading}` : "",
+      extra: { swap: e.ja },
+    })),
+    ...drills.slice(1).map((d) => ({ ja: d.ja, ko: d.ko, reading: d.reading })),
+  ]);
+
+  const missions = [
+    {
+      badge: "1/4 · 🎯 대표 문장 입에 붙이기",
+      tip: pat.explain_ko
+        ? String(pat.explain_ko).split(/(?<=[.!?])\s+/)[0]
+        : "먼저 오늘 핵심 대표 문장부터 원어민 리듬 그대로 따라 말해 보세요!",
+      maskMode: "open",
+      ...m1,
+    },
+    ...(m2 ? [{
+      badge: m2.extra?.wrong ? "2/4 · ⚖️ 콩글리시 탈출 교정" : "2/4 · 🗣️ 핵심 예문 리듬 익히기",
+      tip: m2.extra?.wrong
+        ? `❌ "${m2.extra.wrong}" 대신 자연스러운 원어민 표현으로 바꿔 말해 보세요!`
+        : "이번엔 같은 공식으로 두 번째 실전 문장을 바로 입에 붙여 보세요!",
+      maskMode: "open",
+      ...m2,
+    }] : []),
+    ...(m3 ? [{
+      badge: "3/4 · 🔄 표현 갈아 끼워 1초 응용",
+      tip: m3.extra?.swap
+        ? `핵심 공식에 "${m3.extra.swap}" 표현을 갈아 끼워 바로 응용해 보세요!`
+        : "단어만 바꿔 끼우면 새 문장이 됩니다. 원어민 듣고 바로 따라 말해 보세요!",
+      maskMode: "open",
+      ...m3,
+    }] : []),
+    {
+      badge: "4/4 · ⚡ 3초 실전 즉답 체크",
+      tip: "마지막 점검! 방금 익힌 대표 문장을 영어 안 보고 한국어만 보고 바로 꺼내 보세요!",
+      maskMode: "blind",
+      ja: m1.ja,
+      ko: m1.ko,
+      reading: m1.reading,
+      extra: { isTest: true },
+    },
+  ];
+  missions.forEach((m, idx) => {
+    m.badge = m.badge.replace(/^\d+\/\d+/, `${idx + 1}/${missions.length}`);
+  });
+
+  // 어순 블록: 백엔드 blocks 우선, 없으면 대표 문장을 자동 덩어리 분절
+  const displayBlocks = slBlocksRaw.length
+    ? slBlocksRaw.slice(0, 5)
+    : splitEnChunks(m1.ja).map((chunk, i, arr) => ({
+        en: chunk,
+        ko: i === 0 ? "핵심 뼈대 (먼저 꺼내기)" : i === arr.length - 1 ? "마무리 꼬리" : "이어 붙이는 덩어리",
+      }));
+
+  // 연음/토익 포인트: 백엔드 sounds 우선, 없으면 drills의 연음 힌트 자동 추출
+  const displaySounds = slSounds.length
+    ? slSounds.slice(0, 3)
+    : drills.filter((d) => d.reading && /[가-힣]/.test(d.reading)).slice(0, 2).map((d) => ({
+        en: d.ja,
+        sound: d.reading,
+        note_ko: d.ko,
+      }));
+
+  const speedToggleBtn = () => {
+    const b = el("button", {
+      type: "button",
+      class: "mini spk-lec-spd",
+      title: "원어민 음성 속도 조절",
+      onclick: () => {
+        const cur = curSpd();
+        const idxS = LEC_SPEEDS.indexOf(cur);
+        const next = LEC_SPEEDS[(idxS + 1) % LEC_SPEEDS.length];
+        setPref("aiSpeed", next);
+        b.textContent = `⚡ ${next}×`;
+        toast(`원어민 음성 속도 ${next}×`);
+      },
+    }, `⚡ ${curSpd()}×`);
+    return b;
+  };
+
+  // 치트시트 카드 빌더 (초기 브리핑 화면 + 드릴 중 팝업 공용)
+  const buildCheatSheet = (compact = false) => el("div", { class: "lec-sheet" + (compact ? " compact" : "") },
+    // 1) 오늘의 핵심 공식
+    el("div", { class: "lec-hero-pat" },
+      el("div", { class: "lec-hero-top" },
+        el("span", { class: "lab blue", style: "margin:0" }, "🎯 오늘 입에 붙일 핵심 공식"),
+        el("button", {
+          type: "button",
+          class: "mini",
+          onclick: (e) => { e.stopPropagation(); speakEnClean(m1.ja, { btn: e.currentTarget }); },
+        }, "🔊 대표 문장 듣기")),
+      el("div", { class: "lec-hero-form", lang: "en" }, pat.form || m1.ja),
+      el("div", { class: "lec-hero-mean" }, pat.meaning_ko || m1.ko),
+      pat.explain_ko ? el("div", { class: "lec-hero-exp" }, pat.explain_ko) : null),
+
+    // 2) 어순 뼈대 블록 (1초 시각화)
+    displayBlocks.length ? el("div", { class: "lec-sec" },
+      el("div", { class: "lec-sec-head" },
+        el("div", { class: "lab blue" }, "🧱 영어 어순 뼈대 (이 순서 그대로 말하기)"),
+        el("button", {
+          type: "button",
+          class: "mini",
+          onclick: (e) => speakEnClean(displayBlocks.map((b) => b.en).join(" "), { btn: e.currentTarget }),
+        }, "🔊 전체")),
+      el("div", { class: "lec-blocks" }, displayBlocks.map((b, bi) =>
+        el("button", {
+          type: "button",
+          class: "lec-block-chip",
+          onclick: (e) => speakEnClean(b.en, { btn: e.currentTarget }),
+        },
+          el("span", { class: "lb-idx" }, String(bi + 1)),
+          el("span", { class: "lb-en", lang: "en" }, b.en),
+          el("span", { class: "lb-ko" }, b.ko))))) : null,
+
+    // 3) ❌ 콩글리시 vs ⭕ 원어민 표현 (있을 때)
+    slCmp ? el("div", { class: "lec-sec" },
+      el("div", { class: "lab blue" }, "⚖️ 이렇게 말하면 콩글리시!"),
+      el("div", { class: "lec-cmp", style: "margin-top:6px;margin-bottom:0" },
+        el("div", { class: "lec-cmp-row bad" },
+          el("span", { class: "lec-cmp-tag" }, "❌ 콩글리시"),
+          el("span", { class: "lec-cmp-txt", lang: "en" }, slCmp.wrong_ex)),
+        el("div", { class: "lec-cmp-row ok", onclick: (e) => speakEnClean(slCmp.right_ex, { btn: e.currentTarget }) },
+          el("span", { class: "lec-cmp-tag" }, "⭕ 원어민"),
+          el("span", { class: "lec-cmp-txt", lang: "en" }, slCmp.right_ex),
+          el("span", { class: "lec-cmp-sp" }, "🔊")),
+        slCmp.diff_ko ? el("div", { class: "lec-cmp-diff" }, slCmp.diff_ko) : null)) : null,
+
+    // 4) 👂 귀 뚫기 연음 / 🎯 토익 5초 공식
+    displaySounds.length ? el("div", { class: "lec-sec" },
+      el("div", { class: "lab blue" }, isToeicCourse ? "🎯 토익 5초 공식 · 핵심 포인트" : "👂 원어민이 이렇게 뭉개서 말해요 (탭해서 듣기)"),
+      el("div", { class: "lec-sounds" }, displaySounds.map((sd) =>
+        el("button", {
+          type: "button",
+          class: "lec-sound-row",
+          onclick: (e) => speakEnClean(sd.en, { btn: e.currentTarget }),
+        },
+          el("div", { class: "lsd-top" },
+            el("span", { class: "lsd-en", lang: "en" }, sd.en),
+            el("span", { class: "lsd-arr" }, "→"),
+            el("span", { class: "lsd-sound" }, sd.sound),
+            el("span", { class: "lsd-sp" }, "🔊")),
+          sd.note_ko ? el("div", { class: "lsd-note" }, sd.note_ko) : null)))) : null);
+
+  const phase = CR.subPhase || "brief";
+
+  // ---------- 상태 1: 5초 핵심 1장 치트시트 ----------
+  if (phase === "brief") {
+    put(body,
+      el("div", { class: "lec-head-row" },
+        el("div", { class: "lec-badge" }, `STEP 2 · 5초 핵심 정리 (${p.theme_ko || `${CR.day}회차`})`),
+        speedToggleBtn()),
+      buildCheatSheet(false),
+      el("div", { class: "lec-cta-box" },
+        el("button", {
+          type: "button",
+          class: "primary",
+          style: "margin-top:0",
+          onclick: () => {
+            unlockAudio();
+            stopSpeak();
+            CR.subPhase = "drill";
+            CR.i = 0;
+            saveCR();
+            renderCourse();
+          },
+        }, `🎤 지금 바로 입으로 붙이기 (${missions.length}문장 · 약 1분) ▶`),
+        el("div", { class: "row-btns", style: "margin-top:6px" },
+          el("button", { type: "button", class: "ghost-btn", style: "font-size:12.5px", onclick: prevStep }, "← 표현·단어"),
+          el("button", { type: "button", class: "ghost-btn", style: "font-size:12.5px", onclick: nextStep }, "바로 패턴 연습 →"))));
+    return;
+  }
+
+  // ---------- 상태 3: 4문장 장착 완료 ----------
+  if (phase === "done") {
+    put(body,
+      el("div", { class: "card", style: "text-align:center;padding:22px 18px" },
+        el("div", { style: "font-size:34px;line-height:1" }, "🔥"),
+        el("div", { class: "big", style: "margin-top:8px" }, "오늘 핵심 패턴 입에 장착 완료!"),
+        el("p", { class: "note", style: "margin-top:5px" },
+          "방금 직접 소리 내어 말한 4문장이 오늘 수업 내내 무기처럼 쓰여요. 탭해서 다시 들을 수 있어요."),
+        el("div", { class: "lec-done-list" }, missions.slice(0, Math.max(1, missions.length - 1)).map((m) =>
+          el("button", {
+            type: "button",
+            class: "lec-done-row",
+            onclick: (e) => speakEnClean(m.ja, { btn: e.currentTarget }),
+          },
+            el("span", { class: "ldr-chk" }, "✓"),
+            el("span", { class: "ldr-body" },
+              el("b", { lang: "en" }, m.ja),
+              el("span", {}, m.ko)),
+            el("span", { class: "ls-ico" }, "🔊")))),
+        el("div", { class: "row-btns", style: "margin-top:14px" },
+          el("button", {
+            type: "button",
+            class: "secondary",
+            onclick: () => { CR.subPhase = "brief"; CR.i = 0; saveCR(); renderCourse(); },
+          }, "📋 공식 다시 보기"),
+          el("button", {
+            type: "button",
+            class: "primary",
+            style: "margin-top:0",
+            onclick: nextStep,
+          }, "다음: 🗣️ 패턴 연습 ▶"))));
+    return;
+  }
+
+  // ---------- 상태 2: 스픽식 4스텝 바로 말하기 코칭 (1화면 고정 · 스크롤 ZERO!) ----------
+  const idx = Math.max(0, Math.min(missions.length - 1, CR.i || 0));
+  const cur = missions[idx];
+  const openBriefModal = () => {
+    stopSpeak();
+    if (rec) { try { rec.abort(); } catch {} }
+    openModal(
+      el("div", { class: "row", style: "justify-content:space-between;align-items:center;margin-bottom:8px" },
+        el("b", { style: "font-size:15px" }, "📋 오늘 핵심 공식 치트시트"),
+        el("button", { type: "button", class: "mini", onclick: closeModal }, "닫기")),
+      buildCheatSheet(true));
+  };
+
+  const progDots = el("div", { class: "lec-dots" }, missions.map((_, mi) =>
+    el("button", {
+      type: "button",
+      class: mi === idx ? "on" : mi < idx ? "ok" : "",
+      onclick: () => { stopSpeak(); if (rec) { try { rec.abort(); } catch {} } CR.i = mi; saveCR(); renderCourse(); },
+    }, `${mi + 1}`)));
+
+  const tipBanner = el("div", { class: "en-lec-tip" },
+    el("img", { class: "elt-av", src: coachImg(coach, "ask"), alt: coach.name }),
+    el("div", { class: "elt-body" },
+      el("div", { class: "elt-txt" }, cur.tip),
+      cur.extra?.wrong
+        ? el("div", { class: "elt-wrong" }, `❌ ${cur.extra.wrong}  →  ⭕ 아래 원어민 표현으로!`)
+        : null));
+
+  const advance = (passed) => {
+    if (passed) addScore(5);
+    if (idx + 1 < missions.length) {
+      CR.i = idx + 1;
+      saveCR();
+      setTimeout(() => {
+        if (currentView === "course" && stepsOf()[CR.step]?.[0] === "lecture" && CR.subPhase === "drill") renderCourse();
+      }, passed ? 850 : 200);
+    } else {
+      CR.subPhase = "done";
+      saveCR();
+      setTimeout(() => {
+        if (currentView === "course" && stepsOf()[CR.step]?.[0] === "lecture") renderCourse();
+      }, passed ? 850 : 200);
+    }
+  };
+
+  const cardHost = el("div");
+  const showRetryBox = (said, audioUrl) => {
+    const isSkip = !said;
+    const diffEl = said ? pronDiff(cur.ja, said, cur.reading) : null;
+    speakEnClean(cur.ja);
+    put(cardHost,
+      el("div", { class: "card spk-card spkc-card" },
+        el("span", { class: "spkc-badge" }, cur.badge),
+        el("div", { class: "en-lec-fb-head" }, isSkip ? "👀 정답을 듣고 한 번만 따라 말해 보세요!" : "🎯 거의 다 왔어요! 원어민 발음 듣고 한 번 더!"),
+        el("div", { class: "en-lec-fb-target", lang: "en" }, cur.ja),
+        cur.reading ? el("div", { class: "spk-reading" }, `👂 ${cur.reading}`) : null,
+        el("div", { class: "spk-hint-row", style: "justify-content:center;margin-top:6px" },
+          el("span", { class: "spk-hint-tag" }, "뜻"), el("span", {}, cur.ko)),
+        diffEl ? el("div", { class: "en-lec-fb-diff" }, diffEl) : null,
+        el("div", { class: "row-btns", style: "margin-top:12px" },
+          el("button", { type: "button", class: "secondary", onclick: (e) => speakEnClean(cur.ja, { btn: e.currentTarget }) }, "🔊 다시 듣기"),
+          el("button", { type: "button", class: "primary", style: "margin-top:0", onclick: () => mountCard() }, "🎤 다시 말하기")),
+        el("button", {
+          type: "button",
+          class: "ghost-btn",
+          style: "width:100%;margin-top:8px;font-size:12.5px",
+          onclick: () => advance(false),
+        }, idx + 1 < missions.length ? "이해했어요 · 다음 문장으로 →" : "완료하고 3단계(패턴 연습)로 →")));
+  };
+
+  const mountCard = () => {
+    const c = speakDrillCard({
+      target: cur.ja,
+      reading: cur.reading,
+      ko: cur.ko,
+      stageLabel: cur.badge,
+      maskMode: cur.maskMode,
+      keys: patKeys,
+      limit: 8,
+      cleanStage: true,
+      autoPlayAudio: cur.maskMode !== "blind",
+      canPrev: idx > 0,
+      onPrev: () => {
+        CR.i = Math.max(0, idx - 1);
+        saveCR();
+        renderCourse();
+      },
+      onSkip: () => advance(false),
+      onDone: (said, sec, audioUrl, meta) => {
+        if (!said) { showRetryBox("", null); return; }
+        const sim = similarity(cur.ja, said, cur.reading);
+        if (sim >= 0.72) {
+          if (meta?.spoken) addSpokenCount(1);
+          passFx(true);
+          toast("⭕ 깔끔하게 통과! (+5점)", "ok");
+          advance(true);
+        } else {
+          showRetryBox(said, audioUrl);
+        }
+      },
+    });
+    put(cardHost, c);
+  };
+  mountCard();
+
+  put(body,
+    el("div", { class: "lec-head-row" },
+      el("button", { type: "button", class: "mini", onclick: openBriefModal }, "📋 공식 보기"),
+      progDots,
+      speedToggleBtn()),
+    tipBanner,
+    cardHost);
+}
+
+// ---------- 1단계: 🎬 1타 직강 개념 강의 (영어: 스픽식 인터랙티브 레슨 / 일본어: 원어민 직강 + 칠판) ----------
+function stepLecture(body) {
+  if (LANG === "en") return stepEnSpeakLesson(body);
+  const p = CR.pkg;
+  const pat = p.pattern || { form: "", meaning_ko: "", explain_ko: "", examples: [] };
+  const exprs = (p.expressions || []).slice(0, 5);
+  const coach = activeCoach();
+  const curCourseMeta = (S?.courseMeta?.COURSES || []).find((x) => x.key === (CR?.key || S?.course?.key));
+  const isToeicCourse = LANG === "en" && !!curCourseMeta?.toeic;
 
   const fetchLecture = (force = false) => {
     const runDay = CR.day;
@@ -3652,14 +4083,14 @@ function stepLecture(body) {
         if (!CR || CR.day !== runDay) return;
         const sl = (r.lecture?.slides || []).filter((s) => Array.isArray(s?.lines) && s.lines.length);
         if (sl.length >= 3) {
-          CR.pkg.lecture = { slides: sl, generatedAt: r.lecture?.generatedAt || "" };
+          CR.pkg.lecture = { v: Number(r.lecture?.v || 1), slides: sl, generatedAt: r.lecture?.generatedAt || "" };
           saveCR();
         } else {
           CR_LEC_ERR = "강의 스크립트를 만들지 못했습니다. 다시 시도해 주세요.";
         }
       })
       .catch((e) => {
-        CR_LEC_ERR = e?.message || "원어민 직강을 불러오지 못했습니다.";
+        CR_LEC_ERR = e?.message || "1타 직강을 불러오지 못했습니다.";
       })
       .finally(() => {
         CR_LEC_LOADING = false;
@@ -3667,7 +4098,9 @@ function stepLecture(body) {
       });
   };
 
-  const validSlides = Array.isArray(p.lecture?.slides)
+  // 영어는 v2 미만 구버전 캐시 강의를 자동으로 새 1타 직강(v2)으로 업그레이드
+  const needEnLecUpgrade = LANG === "en" && Number(p.lecture?.v || 0) < 2;
+  const validSlides = (!needEnLecUpgrade && Array.isArray(p.lecture?.slides))
     ? p.lecture.slides.filter((s) => Array.isArray(s?.lines) && s.lines.length)
     : [];
 
@@ -3675,9 +4108,11 @@ function stepLecture(body) {
     if (CR_LEC_LOADING) {
       put(body,
         el("div", { class: "card" },
-          thinkingEl(`원어민 1타 직강을 준비하는 중 (최초 1회 · 약 8~12초)`),
+          thinkingEl(LANG === "en" ? "1타 원리·연음 직강을 준비하는 중 (최초 1회 · 약 8~12초)" : "원어민 1타 직강을 준비하는 중 (최초 1회 · 약 8~12초)"),
           el("p", { class: "note", style: "margin-top:8px" },
-            `100% ${LNAME} 직강 음성 + 한국어 자막 + ❌/⭕ 뉘앙스 비교와 구어체 변형 칠판을 만들고 있어요.`)),
+            LANG === "en"
+              ? "명쾌한 한국어 원리 해설 + 원어민 정속 시범 + 어순 블록·콩글리시 교정·연음/토익 칠판을 만들고 있어요."
+              : `100% ${LNAME} 직강 음성 + 한국어 자막 + ❌/⭕ 뉘앙스 비교와 구어체 변형 칠판을 만들고 있어요.`)),
         el("div", { class: "row-btns", style: "margin-top:8px" },
           el("button", { class: "secondary", onclick: nextStep }, "직강 건너뛰고 표현·단어 →")));
       return;
@@ -3688,32 +4123,31 @@ function stepLecture(body) {
     }
     put(body,
       el("div", { class: "card" },
-        el("div", { class: "big" }, "🎬 원어민 직강을 아직 못 불러왔어요"),
+        el("div", { class: "big" }, "🎬 1타 직강을 아직 못 불러왔어요"),
         el("p", { class: "note", style: "margin-top:6px" }, CR_LEC_ERR),
         el("div", { class: "row-btns", style: "margin-top:14px" },
-          el("button", { class: "primary", onclick: () => fetchLecture(false) }, "🔄 원어민 직강 다시 불러오기"),
+          el("button", { class: "primary", onclick: () => fetchLecture(false) }, "🔄 직강 다시 불러오기"),
           el("button", { class: "secondary", onclick: nextStep }, "표현·단어로 이동 →"))));
     return;
   }
 
-  // 긴 2~3문장 강의도 1호흡(문장 단위) 자막으로 자동 쪼개 음악방송·넷플릭스처럼 리듬감 있게 재생
+  // 강의 1호흡 단위 정리: 한국어 해설 줄은 의미·공식 짝을 깨지 않도록 절대 쪼개지 않고, 아주 긴 원어민 문단만 문장 단위로 분리
   function splitLectureBites(lines) {
     const out = [];
     for (const ln of lines || []) {
       const ja = String(ln?.ja || "").trim();
       const ko = String(ln?.ko || "").trim();
       if (!ja) continue;
+      if (/[가-힣]/.test(ja) || ja.length <= 85) {
+        out.push({ ja, ko });
+        continue;
+      }
       const jaSents = (LANG !== "en"
         ? ja.split(/(?<=[。！？!?])(?=\s*[^\s」』）)])/)
         : ja.split(/(?<=[.!?])\s+(?=\S)/)).map((x) => x.trim()).filter(Boolean);
       const koSents = ko.split(/(?<=[.!?。！？])\s+(?=\S)|(?<=[。！？])(?=\S)/).map((x) => x.trim()).filter(Boolean);
       if (jaSents.length >= 2 && jaSents.length === koSents.length) {
         for (let i = 0; i < jaSents.length; i++) out.push({ ja: jaSents[i], ko: koSents[i] });
-      } else if (jaSents.length >= 2 && koSents.length >= 2) {
-        for (let i = 0; i < jaSents.length; i++) {
-          const ki = Math.min(koSents.length - 1, Math.floor((i * koSents.length) / jaSents.length));
-          out.push({ ja: jaSents[i], ko: koSents[ki] });
-        }
       } else {
         out.push({ ja, ko });
       }
@@ -3723,14 +4157,47 @@ function stepLecture(body) {
 
   const slides = validSlides.map((s) => ({ ...s, bites: splitLectureBites(s.lines) }));
   let slideIdx = Math.max(0, Math.min(slides.length - 1, CR.i || 0));
-  let scriptOpen = false;
-  const curVoiceOpt = () => (ttsVoice() === "random" ? undefined : (activeCoach().voice === "m" ? "m" : "f"));
+  let scriptOpen = LANG === "en"; // 영어는 해설/원어민 시범 흐름이 바로 보이도록 기본 펼침 (토글 가능)
+  const LEC_SPEEDS = [0.85, 1, 1.15, 1.3];
+  const lecSpeed = () => Number(getPref("lecSpeed", "1")) || 1;
+  // 코치 성별과 한·영 음성을 일치시켜(Sarah=여/여, Jake=남/남) 줄 바뀔 때 이질감 제거
+  const curVoiceOpt = () => (activeCoach().voice === "m" ? "m" : "f");
+  let activeLineIsKo = false;
   const firstLine = slides[slideIdx]?.bites?.[0] || { ja: pat.form, ko: pat.meaning_ko };
 
-  const scriptHost = el("div", { class: "lec-script-drawer", hidden: true });
-  const scriptBtn = el("button", {
+  const lineTtsOpts = (txt) => {
+    const isKo = /[가-힣]/.test(txt || "");
+    const sp = lecSpeed();
+    // 한국어(ko-KR-Neural2)와 영어(en-US-Neural2) 체감 속도 완벽 매칭 (기존 slow:true 0.72× 강제 제거!)
+    const base = isKo ? 0.96 : (LANG === "en" ? (isEnFoundation() ? 0.94 : 0.98) : 0.96);
+    return { voice: curVoiceOpt(), ttsLang: isKo ? "ko" : "", slow: false, noNoise: true, rate: base * sp };
+  };
+
+  const speedBtn = el("button", {
     type: "button",
     class: "vp-btn",
+    title: "강의 재생 속도 (한·영 동시 적용)",
+    onclick: (e) => {
+      e.stopPropagation();
+      const cur = lecSpeed();
+      const idx = LEC_SPEEDS.indexOf(cur);
+      const next = LEC_SPEEDS[(idx + 1) % LEC_SPEEDS.length];
+      setPref("lecSpeed", next);
+      speedBtn.textContent = `⚡ ${next}×`;
+      if (GTTS.el && !GTTS.el.paused) {
+        const base = activeLineIsKo ? 0.96 : (LANG === "en" ? (isEnFoundation() ? 0.94 : 0.98) : 0.96);
+        const r = Math.max(0.65, Math.min(1.6, base * next));
+        GTTS.el.playbackRate = r;
+        GTTS.el.defaultPlaybackRate = r;
+      }
+      toast(LANG === "en" ? `강의 속도 ${next}× (한·영 동일 적용)` : `강의 속도 ${next}×`);
+    },
+  }, `⚡ ${lecSpeed()}×`);
+
+  const scriptHost = el("div", { class: "lec-script-drawer", hidden: !scriptOpen });
+  const scriptBtn = el("button", {
+    type: "button",
+    class: "vp-btn" + (scriptOpen ? " on" : ""),
     title: "전체 대본 열기/닫기",
     onclick: (e) => {
       e.stopPropagation();
@@ -3739,7 +4206,7 @@ function stepLecture(body) {
       scriptBtn.classList.toggle("on", scriptOpen);
       scriptBtn.textContent = scriptOpen ? "📄 대본 ▴" : "📄 대본 ▾";
     },
-  }, "📄 대본 ▾");
+  }, scriptOpen ? "📄 대본 ▴" : "📄 대본 ▾");
 
   const cf = coachVideoFrame({
     coach,
@@ -3748,7 +4215,7 @@ function stepLecture(body) {
     subJa: firstLine.ja,
     subKo: firstLine.ko,
     maskedSub: false,
-    extraBtn: scriptBtn,
+    extraBtn: [speedBtn, scriptBtn],
     onReplay: () => { unlockAudio(); playCurrentSlide(0); },
     onSwitchCoach: () => { stopLecture(); syncPlayBtn(); },
   });
@@ -3760,18 +4227,22 @@ function stepLecture(body) {
   const prevSlideB = el("button", { type: "button", class: "ghost-btn" }, "◀ 이전");
   const nextSlideB = el("button", { type: "button", class: "ghost-btn" }, "다음 ▶");
 
-  const lineTtsOpts = (txt) => {
-    const isKo = /[가-힣]/.test(txt || "");
-    return { voice: curVoiceOpt(), ttsLang: isKo ? "ko" : "", slow: !isKo && isEnFoundation() };
-  };
-
   function syncPlayBtn() {
-    playBtn.textContent = LEC.playing ? "⏸ 직강 일시정지" : isEnFoundation() ? "▶ 원리·연음 직강 듣기" : `▶ ${LNAME} 직강 듣기`;
+    playBtn.textContent = LEC.playing ? "⏸ 직강 일시정지" : LANG === "en" ? "▶ 1타 직강 듣기" : `▶ ${LNAME} 직강 듣기`;
   }
 
   function highlightLine(idx) {
     const rows = scriptHost.querySelectorAll(".lec-script-row");
-    rows.forEach((n, i) => n.classList.toggle("lec-active", i === idx));
+    const box = scriptHost.querySelector(".lec-script");
+    rows.forEach((n, i) => {
+      const on = i === idx;
+      n.classList.toggle("lec-active", on);
+      // 페이지 전체 스크롤을 절대 건드리지 않고, 펼쳐진 대본 박스 내부만 조용히 스크롤
+      if (on && box && !scriptHost.hidden) {
+        const targetTop = Math.max(0, n.offsetTop - box.offsetTop - 36);
+        try { box.scrollTo({ top: targetTop, behavior: "smooth" }); } catch { box.scrollTop = targetTop; }
+      }
+    });
   }
 
   function syncProgressDots(activeIdx) {
@@ -3791,6 +4262,7 @@ function stepLecture(body) {
     if (rowIdx >= 0) syncProgressDots(rowIdx);
     cf.setMood("ask", "speaking");
     cf.setSubtitle(line.ja, line.ko);
+    activeLineIsKo = /[가-힣]/.test(line.ja || "");
     speak(line.ja, {
       ...lineTtsOpts(line.ja),
       onEnd: () => {
@@ -3804,7 +4276,7 @@ function stepLecture(body) {
     const blocks = [];
     const bites = sl.bites || [];
 
-    // 1) 슬라이드 핵심 한 줄 요약 (중복 없이 한 줄 인사이트)
+    // 1) 슬라이드 핵심 한 줄 요약
     if (sl.point_ko) {
       blocks.push(el("div", { class: "lec-point" }, `💡 ${sl.point_ko}`));
     }
@@ -3817,11 +4289,33 @@ function stepLecture(body) {
         el("div", { class: "pt-mean" }, pat.meaning_ko)));
     }
 
-    // 3) ❌ 흔한 실수 vs ⭕ 원어민 진짜 표현 비교 카드
+    // 2-b) 🧱 어순/문형 뼈대 블록 분해 카드 (슬라이드 1 핵심 시각 자료)
+    if (Array.isArray(sl.blocks) && sl.blocks.length) {
+      const fullSent = sl.blocks.map((b) => String(b?.en || "").trim()).filter(Boolean).join(LANG === "en" ? " " : "");
+      blocks.push(el("div", { class: "lec-sec" },
+        el("div", { class: "lec-sec-head" },
+          el("div", { class: "lab blue" }, LANG === "en" ? "🧱 어순 뼈대 해부 (덩어리 순서 그대로!)" : "🧱 핵심 접속·구조 블록"),
+          fullSent ? el("button", {
+            type: "button",
+            class: "mini",
+            onclick: () => speakSingleLine({ ja: fullSent, ko: sl.blocks.map((b) => b.ko).filter(Boolean).join(" · ") }),
+          }, "🔊 전체 듣기") : null),
+        el("div", { class: "lec-blocks" }, sl.blocks.slice(0, 5).map((b, bi) =>
+          el("button", {
+            type: "button",
+            class: "lec-block-chip",
+            onclick: () => speakSingleLine({ ja: b.en, ko: b.ko }),
+          },
+            el("span", { class: "lb-idx" }, String(bi + 1)),
+            el("span", { class: "lb-en", lang: LANG }, b.en),
+            el("span", { class: "lb-ko" }, b.ko))))));
+    }
+
+    // 3) ❌ 흔한 실수 vs ⭕ 원어민 진짜 표현 비교 카드 (슬라이드 2)
     if (sl.wrong_ex && sl.right_ex) {
       blocks.push(el("div", { class: "lec-cmp" },
         el("div", { class: "lec-cmp-row bad" },
-          el("span", { class: "lec-cmp-tag" }, "❌ 흔한 실수"),
+          el("span", { class: "lec-cmp-tag" }, LANG === "en" ? "❌ 콩글리시" : "❌ 흔한 실수"),
           el("span", { class: "lec-cmp-txt", lang: LANG }, sl.wrong_ex)),
         el("div", { class: "lec-cmp-row ok", onclick: () => speakSingleLine({ ja: sl.right_ex, ko: sl.diff_ko || "원어민 자연스러운 표현" }) },
           el("span", { class: "lec-cmp-tag" }, "⭕ 원어민 표현"),
@@ -3830,15 +4324,39 @@ function stepLecture(body) {
         sl.diff_ko ? el("div", { class: "lec-cmp-diff" }, sl.diff_ko) : null));
     }
 
-    // 4) 💬 실제 회화 · 구어체 변형 칩 (탭하면 원어민 발음)
-    if (Array.isArray(sl.forms) && sl.forms.length) {
+    // 3-b) 👂 연음·귀 뚫기 해부 / 🎯 토익 5초 공식 카드 (슬라이드 3 핵심 시각 자료)
+    if (Array.isArray(sl.sounds) && sl.sounds.length) {
+      const soundTitle = LANG === "en"
+        ? (isToeicCourse ? "🎯 토익 5초 공식 & 함정 해부 (눌러서 듣기)" : "👂 안 들리는 이유 · 연음 해부 (눌러서 듣기)")
+        : "🎙 실전 말투 · 억양 포인트 (눌러서 듣기)";
       blocks.push(el("div", { class: "lec-sec" },
-        el("div", { class: "lab blue" }, "💬 실제 회화 · 구어체 활용 (눌러서 듣기)"),
+        el("div", { class: "lab blue" }, soundTitle),
+        el("div", { class: "lec-sounds" }, sl.sounds.slice(0, 4).map((sd) =>
+          el("button", {
+            type: "button",
+            class: "lec-sound-row",
+            onclick: () => speakSingleLine({ ja: sd.en, ko: `${sd.sound}${sd.note_ko ? ` · ${sd.note_ko}` : ""}` }),
+          },
+            el("div", { class: "lsd-top" },
+              el("span", { class: "lsd-en", lang: LANG }, sd.en),
+              el("span", { class: "lsd-arr" }, "→"),
+              el("span", { class: "lsd-sound" }, sd.sound),
+              el("span", { class: "lsd-sp" }, "🔊")),
+            sd.note_ko ? el("div", { class: "lsd-note" }, sd.note_ko) : null)))));
+    }
+
+    // 4) 💬 실제 회화 변형 / 🧩 3초 응용 문장 칩 (슬라이드 2 & 4)
+    if (Array.isArray(sl.forms) && sl.forms.length) {
+      const formTitle = idx === slides.length - 1
+        ? "🧩 오늘 표현·단어 3초 응용 (눌러서 듣기)"
+        : "💬 실제 회화 · 실전 변형 (눌러서 듣기)";
+      blocks.push(el("div", { class: "lec-sec" },
+        el("div", { class: "lab blue" }, formTitle),
         el("div", { class: "lec-forms" }, sl.forms.slice(0, 4).map((f) =>
           el("button", {
             type: "button",
             class: "lec-form-chip",
-            onclick: () => speakSingleLine({ ja: f.casual || f.base, ko: `${f.base} → ${f.casual} (${f.ko})` }),
+            onclick: () => speakSingleLine({ ja: f.casual || f.base, ko: `${f.ko}${f.base && f.casual && f.base !== f.casual ? ` (${f.base})` : ""}` }),
           },
             el("span", { class: "lf-pair", lang: LANG },
               el("span", { class: "lf-base" }, f.base),
@@ -3860,21 +4378,26 @@ function stepLecture(body) {
           }, `${e.emoji ? e.emoji + " " : ""}${e.ja} · ${e.meaning_ko}`)))));
     }
 
-    // 6) 상단 콜 바 [📄 대본 ▾] 버튼에 연결된 접힘 대본 드로어 갱신 (기본 숨김 → 1화면 공간 절약)
+    // 6) 클릭 가능한 강의 흐름 대본 (영어는 🎙 해설 / 🇺🇸 시범 시각 구분으로 한눈에 파악 + 탭하면 즉시 재생)
     if (bites.length) {
       scriptBtn.hidden = false;
       scriptHost.replaceChildren(
-        el("div", { class: "lec-script" }, bites.map((ln, li) =>
-          el("button", {
+        el("div", { class: "lec-script" }, bites.map((ln, li) => {
+          const isKoLine = /[가-힣]/.test(ln.ja || "");
+          const rowCls = "lec-script-row" + (LANG === "en" ? (isKoLine ? " is-ko" : " is-en") : "");
+          return el("button", {
             type: "button",
-            class: "lec-script-row",
+            class: rowCls,
             onclick: () => speakSingleLine(ln, li),
           },
-            el("span", { class: "ls-num" }, String(li + 1)),
+            LANG === "en"
+              ? el("span", { class: "ls-role " + (isKoLine ? "ko" : "en") }, isKoLine ? "해설" : "EN")
+              : el("span", { class: "ls-num" }, String(li + 1)),
             el("span", { class: "ls-body" },
-              el("span", { class: "ls-ja", lang: LANG }, ln.ja),
-              el("span", { class: "ls-ko" }, ln.ko)),
-            el("span", { class: "ls-ico" }, "🔊")))));
+              el("span", { class: "ls-ja", lang: isKoLine ? "ko" : LANG }, ln.ja),
+              ln.ko ? el("span", { class: "ls-ko" }, ln.ko) : null),
+            el("span", { class: "ls-ico" }, "🔊"));
+        })));
       scriptHost.hidden = !scriptOpen;
     } else {
       scriptBtn.hidden = true;
@@ -3903,8 +4426,13 @@ function stepLecture(body) {
     prevSlideB.disabled = slideIdx <= 0;
     nextSlideB.textContent = slideIdx >= slides.length - 1 ? "표현·단어 →" : "다음 ▶";
     syncPlayBtn();
-    // 첫 호흡 미리받기 (버튼 눌렀을 때 즉시 재생)
-    if (useGoogleTts() && headLine.ja) { const o = lineTtsOpts(headLine.ja); fetchTtsUrl(headLine.ja, o.voice, o.ttsLang).catch(() => {}); }
+    // 첫 2호흡 미리받기 (버튼 눌렀을 때 지연 0초 + 한→영 전환 틈 최소화)
+    if (useGoogleTts()) {
+      for (let k = 0; k < Math.min(2, (sl.bites || []).length); k++) {
+        const b = sl.bites[k];
+        if (b?.ja) { const o = lineTtsOpts(b.ja); fetchTtsUrl(b.ja, o.voice, o.ttsLang).catch(() => {}); }
+      }
+    }
     if (autoPlay) playCurrentSlide(0);
   }
 
@@ -3925,20 +4453,22 @@ function stepLecture(body) {
             if (myGen !== LEC.gen || !LEC.playing) return;
             slideIdx++;
             renderSlide(true);
-          }, 700);
+          }, 680);
         } else {
           LEC.playing = false;
           cf.setMood("smile", "");
           cf.setProgress(0, 0);
           cf.setSubtitle(
             LANG === "en" ? "Great job! Let's check today's key expressions." : "バッチリ！じゃあ今日のキー表現を見ていきましょう！",
-            "원어민 직강 끝! 이제 오늘 함께 쓸 핵심 표현과 단어를 가볍게 익혀요.");
+            "1타 직강 끝! 이제 오늘 함께 쓸 핵심 표현과 단어를 가볍게 익혀요.");
           syncPlayBtn();
         }
         return;
       }
       const curIdx = ci;
       const line = bites[ci++];
+      const isCurKo = /[가-힣]/.test(line.ja || "");
+      activeLineIsKo = isCurKo;
       // 다음 호흡(또는 다음 슬라이드 첫 호흡) 백그라운드 미리받기
       if (useGoogleTts()) {
         const nextLine = bites[ci] || slides[slideIdx + 1]?.bites?.[0];
@@ -3952,7 +4482,8 @@ function stepLecture(body) {
         ...lineTtsOpts(line.ja),
         onEnd: () => {
           if (myGen !== LEC.gen || !LEC.playing) return;
-          LEC.timer = setTimeout(runLine, 340);
+          // 해설→영어 시범은 240ms로 매끄럽게, 영어 시범 뒤에는 480ms 숨 고르기로 귀에 각인
+          LEC.timer = setTimeout(runLine, isCurKo ? 240 : 480);
         },
       });
     };
@@ -3987,8 +4518,8 @@ function stepLecture(body) {
       badgeEl,
       slideDotsEl),
     cf.el,
-    scriptHost,
     boardHost,
+    scriptHost,
     el("div", { class: "lec-ctrl sticky-bar" }, prevSlideB, playBtn, nextSlideB),
     el("div", { class: "row-btns", style: "margin-top:8px" },
       el("button", { class: "secondary", onclick: () => { stopLecture(); stopSpeak(); fetchLecture(true); } }, "🔄 직강 새로 만들기"),
@@ -4098,11 +4629,16 @@ function stepPrep(body) {
         })))
     : null;
 
+  // 영어 1단계(표현·단어)에서 2단계 핵심 레슨 치트시트를 백그라운드로 미리 로드 → 다음 단계 진입 대기 0초!
+  if (LANG === "en") prefetchEnCheatSheet();
+
   put(body,
     el("div", { class: "card prep-banner" },
-      el("div", { class: "lab blue" }, "📚 패턴 연습 전 · 핵심 표현 & 단어 익히기"),
+      el("div", { class: "lab blue" }, LANG === "en" ? "📚 1단계 · 오늘 쓸 표현 & 단어 먼저 입 열기" : "📚 패턴 연습 전 · 핵심 표현 & 단어 익히기"),
       el("div", { class: "prep-pat", lang: LANG }, pat.form),
-      el("div", { class: "note" }, `${pat.meaning_ko} — 아래 표현과 단어를 가볍게 듣고 바로 다음 단계에서 문장으로 말해 봐요.`)),
+      el("div", { class: "note" }, LANG === "en"
+        ? `${pat.meaning_ko} — 문장을 말하기 전에 오늘 재료 표현·단어 소리부터 가볍게 익히고, 바로 다음 단계에서 핵심 공식으로 말해 봐요.`
+        : `${pat.meaning_ko} — 아래 표현과 단어를 가볍게 듣고 바로 다음 단계에서 문장으로 말해 봐요.`)),
     exprs.length ? el("div", { class: "card" },
       el("div", { class: "prep-head" },
         el("div", { class: "lab blue" }, `오늘 패턴과 함께 쓸 핵심 표현 (${exprs.length})`),
@@ -4113,8 +4649,8 @@ function stepPrep(body) {
       wordGridEl) : null,
     isEnFoundation() ? (enPrepEarWarmup(exprs, words) || quickCheck) : quickCheck,
     el("div", { class: "row-btns", style: "margin-top:12px" },
-      el("button", { class: "secondary", onclick: () => { stopPrepPlay(); prevStep(); } }, "← 원어민 직강"),
-      el("button", { class: "primary", style: "margin-top:0", onclick: () => { stopPrepPlay(); nextStep(); } }, "다음: 🗣️ 패턴 연습 ▶")));
+      CR.step > 0 ? el("button", { class: "secondary", onclick: () => { stopPrepPlay(); prevStep(); } }, "← 원어민 직강") : null,
+      el("button", { class: "primary", style: "margin-top:0", onclick: () => { stopPrepPlay(); nextStep(); } }, LANG === "en" ? "다음: 🎯 핵심 레슨 (공식 + 바로 말하기) ▶" : "다음: 🗣️ 패턴 연습 ▶")));
 }
 
 // ---------- 영어 입문·기초 전용: 어순 블록 조립 · 눈덩이 꼬리 잇기 · 질문 첫 2단어 신호 · 답변 뼈대 ----------
@@ -4614,7 +5150,7 @@ function stepPattern(body) {
     slimFormula,
     focusCard,
     el("div", { class: "row-btns step-bottom-bar" },
-      el("button", { class: "secondary", onclick: prevStep }, "← 표현·단어"),
+      el("button", { class: "secondary", onclick: prevStep }, LANG === "en" ? "← 핵심 레슨" : "← 표현·단어"),
       el("button", { class: "primary", style: "margin-top:0", onclick: nextStep }, "다음: ⚡ 집중 스피킹 ▶")));
 
   // 패턴 연습 문장 진입 시 원어민 정석 발음을 먼저 자동으로 들려주고 따라 말하도록 유도 (어순 조립 모드 제외)
