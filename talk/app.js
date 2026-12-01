@@ -3772,9 +3772,14 @@ function stepEnLesson(body) {
       el("div", { class: "card les-done" },
         el("div", { class: "big" }, "문형 수업 끝"),
         last ? [el("div", { class: "note", style: "margin-top:6px" }, "오늘은 이만큼 길게 말했어요."),
-          el("div", { class: "les-final" }, last.en), el("div", { class: "note" }, last.ko), el("div", { class: "spk-compare" }, sp)] : null),
+          el("div", { class: "les-final" }, last.en), el("div", { class: "note" }, last.ko), el("div", { class: "spk-compare" }, sp)] : null,
+        // 여기서 끝이 아니라는 것을 알려 줌(사용자 평: 「익숙해지기 전에 끝나는 것 같다」). 반복은 다음 두 단계가 맡음
+        el("div", { class: "les-next-note" }, "틀은 여기까지예요. 이제 패턴 연습과 집중 스피킹에서 이 문형을 30번쯤 더 말하면서 입에 붙여요.")),
       el("button", { class: "primary", onclick: nextStep }, "다음: 🗣️ 패턴 연습 ▶"),
-      el("button", { class: "secondary", style: "width:100%;margin-top:8px", onclick: () => go(0) }, "처음부터 다시"));
+      el("div", { class: "row-btns", style: "margin-top:8px" },
+        el("button", { class: "secondary", onclick: () => go(0) }, "처음부터 다시"),
+        // 더 하고 싶을 때: 같은 문형, 새 문장으로 수업을 다시 만듦(5초쯤)
+        el("button", { class: "secondary", onclick: () => { clearTimeout(CR_LES_TIMER); stopSpeak(); CR.lesI = 0; CR.lesOk = {}; CR.lesRetry = false; CR.pkg.lecture = null; saveCR(); fetchEnLesson(true); renderCourse(); } }, "🔄 새 문장으로 한 번 더")));
     return;
   }
 
