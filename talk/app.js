@@ -2410,7 +2410,7 @@ const stepsOf = () => {
       : [["test", "주간 시험"], ["talk", "미니 회화"], ["done", "완료"]];
   }
   const s2 = LANG === "en"
-    ? [["prep", "📚 표현·단어"], ["lecture", "🎯 핵심 레슨"], ["pattern", "🗣️ 패턴 연습"], ["drills", "⚡ 집중 스피킹"]]
+    ? [["prep", "📚 표현·단어"], ["lecture", "🎯 문형 수업"], ["pattern", "🗣️ 패턴 연습"], ["drills", "⚡ 집중 스피킹"]]
     : [["lecture", "🎬 원어민 직강"], ["prep", "📚 표현·단어"], ["pattern", "🗣️ 패턴 연습"], ["drills", "⚡ 집중 스피킹"]];
   if (CR?.pkg?.toeic?.length) s2.push(["toeic", "📝 토익"]);
   return [...s2, ["qa", "🎥 원어민 Q&A"], ["talk", "미니 회화"], ["review", "복습"], ["done", "완료"]];
@@ -3656,26 +3656,172 @@ function renderDay(root) {
 let CR_EN_LEC_FETCHED_KEY = "";
 function prefetchEnCheatSheet() {
   if (LANG !== "en" || !CR?.pkg || CR.pkg.test || CR_LEC_LOADING) return;
+  if (CR.pkg.lecture?.lesson) return;
   const fetchKey = `${CR.key}:${CR.day}`;
-  if (Number(CR.pkg.lecture?.v || 0) >= 3 || CR_EN_LEC_FETCHED_KEY === fetchKey) return;
+  if (CR_EN_LEC_FETCHED_KEY === fetchKey) return;
   CR_EN_LEC_FETCHED_KEY = fetchKey;
+  fetchEnLesson(false);
+}
+
+// ---------- 영어 2단계: 3분 문형 수업 ----------
+// 사용자 평(2026-12-01): 예전 요약표는 「뭘 해야 하는지 안 와닿고 쓸모없는 내용이 많다」. 그래서
+// 한 화면에 한 가지만, 맨 위 한 줄이 「지금 할 일」, 그리고 곧바로 말하기. 차례: 문형 → 바꿔 말하기 3 → 길게 말하기 3단 → 자주 틀리는 곳 → 확인 2
+// 한국어 음성 설명은 없음(글 한 줄). 영어만 원어민 음성.
+let CR_LES_ERR = "", CR_LES_TIMER = null;
+function fetchEnLesson(force = false) {
+  if (CR_LEC_LOADING || !CR) return;
   const runDay = CR.day;
   CR_LEC_LOADING = true;
-  api("/api/course/lecture", { method: "POST", body: JSON.stringify({ n: runDay, force: false }) })
+  CR_LES_ERR = "";
+  api("/api/course/lecture", { method: "POST", body: JSON.stringify({ n: runDay, force }) })
     .then((r) => {
       if (!CR || CR.day !== runDay) return;
-      const sl = (r.lecture?.slides || []).filter((s) => s && (s.wrong_ex || s.blocks?.length || s.sounds?.length || s.forms?.length || s.lines?.length));
-      if (sl.length) {
-        CR.pkg.lecture = { v: Number(r.lecture?.v || 1), slides: sl, generatedAt: r.lecture?.generatedAt || "" };
-        saveCR();
-        if (currentView === "course" && stepsOf()[CR.step]?.[0] === "lecture" && (CR.subPhase || "brief") === "brief") {
-          renderCourse();
-        }
-      }
+      if (r.lecture?.lesson) { CR.pkg.lecture = r.lecture; saveCR(); }
+      else CR_LES_ERR = "문형 수업을 만들지 못했어요.";
     })
-    .catch(() => {})
-    .finally(() => { CR_LEC_LOADING = false; });
+    .catch((e) => { CR_LES_ERR = e?.message || "문형 수업을 불러오지 못했어요."; })
+    .finally(() => {
+      CR_LEC_LOADING = false;
+      if (CR && CR.day === runDay && currentView === "course" && !COURSE_AWAY && stepsOf()[CR.step]?.[0] === "lecture") renderCourse();
+    });
 }
+function stepEnLesson(body) {
+  clearTimeout(CR_LES_TIMER);
+  body.className = "";
+  const L = CR.pkg.lecture?.lesson;
+  if (!L) {
+    if (CR_LES_ERR) {
+      put(body, el("div", { class: "card" },
+        el("div", { class: "big" }, "문형 수업을 못 불러왔어요"),
+        el("p", { class: "note", style: "margin-top:6px" }, CR_LES_ERR),
+        el("div", { class: "row-btns", style: "margin-top:14px" },
+          el("button", { class: "primary", style: "margin-top:0", onclick: () => { fetchEnLesson(false); renderCourse(); } }, "다시 불러오기"),
+          el("button", { class: "secondary", onclick: nextStep }, "건너뛰기 →"))));
+      return;
+    }
+    put(body, el("div", { class: "card" }, thinkingEl("문형 수업을 준비하는 중 (처음 한 번 · 5초쯤)")),
+      el("div", { class: "row-btns", style: "margin-top:8px" }, el("button", { class: "secondary", onclick: nextStep }, "건너뛰고 패턴 연습 →")));
+    fetchEnLesson(false);
+    return;
+  }
+
+  // 화면 차례
+  const screens = [{ kind: "say", tag: "오늘의 문형", guide: "문장을 듣고 그대로 따라 말해 보세요.", en: L.core.en, ko: L.core.ko, mode: "open", first: true }];
+  (L.swaps || []).forEach((x, k) => screens.push({ kind: "say", tag: `바꿔 말하기 ${k + 1}/${L.swaps.length}`,
+    guide: x.slot ? `같은 틀에 「${x.slot}」 넣어서 말해 보세요.` : "같은 틀로 말해 보세요.", en: x.en, ko: x.ko, mode: x.slot ? "cloze" : "open", blank: x.slot || "" }));
+  (L.ladder || []).forEach((x, k) => screens.push({ kind: "say", tag: `길게 말하기 ${k + 1}/${L.ladder.length}`,
+    guide: k === 0 ? "짧은 문장에서 시작해요. 따라 말해 보세요." : `여기에 「${x.add || "꼬리"}」 붙여서 더 길게 말해 보세요.`, en: x.en, ko: x.ko, mode: "open", keys: x.add ? [x.add] : [], rung: k }));
+  if (L.mistake) screens.push({ kind: "say", tag: "자주 틀리는 곳", guide: "바른 문장으로 말해 보세요.", en: L.mistake.right, ko: "", mode: "open", wrong: L.mistake });
+  if (L.check) screens.push({ kind: "say", tag: "확인", guide: "이번엔 영어 없이, 한국어만 보고 말해 보세요.", en: L.check.en, ko: L.check.ko, mode: "blind" });
+  if (L.quiz) screens.push({ kind: "quiz", tag: "시험 문제", guide: "빈칸에 들어갈 말을 고르세요. 시험에는 이런 꼴로 나와요.", q: L.quiz });
+  if (L.listen) screens.push({ kind: "quiz", tag: "듣기 시험", guide: "질문을 듣고 알맞은 대답을 고르세요.", q: L.listen, listen: true });
+  screens.push({ kind: "done" });
+
+  const i = Math.max(0, Math.min(screens.length - 1, CR.lesI || 0));
+  const sc = screens[i];
+  const onLesson = () => CR && currentView === "course" && !COURSE_AWAY && stepsOf()[CR.step]?.[0] === "lecture" && (CR.lesI || 0) === i;
+  const go = (n) => {
+    clearTimeout(CR_LES_TIMER); stopSpeak(); stopMyAudio();
+    if (rec) { try { rec.abort(); } catch {} }
+    CR.lesI = Math.max(0, Math.min(screens.length - 1, n)); CR.lesRetry = false; saveCR(); renderCourse();
+  };
+  const head = el("div", { class: "les-head" },
+    el("div", { class: "les-formula" }, el("b", {}, L.formula), el("span", {}, L.formula_ko)),
+    sc.first && L.when_ko ? el("div", { class: "les-when" }, L.when_ko) : null,
+    el("div", { class: "les-dots" }, screens.slice(0, -1).map((_, k) => el("i", { class: k < i ? "ok" : k === i ? "now" : "" }))));
+  const guide = sc.kind !== "done" ? el("div", { class: "les-guide" }, el("span", { class: "les-tag" }, sc.tag), el("p", {}, sc.guide)) : null;
+  const nav = el("div", { class: "les-nav" },
+    el("button", { type: "button", disabled: i === 0, onclick: () => go(i - 1) }, "‹ 이전"),
+    el("button", { type: "button", onclick: () => (i + 1 >= screens.length ? nextStep() : go(i + 1)) }, "건너뛰기 ›"));
+
+  if (sc.kind === "done") {
+    const last = (L.ladder || [])[L.ladder.length - 1];
+    const sp = last ? el("button", { type: "button", class: "tool" }, "🔊 듣기") : null;
+    if (sp) sp.onclick = () => speak(last.en, { btn: sp });
+    put(body, head,
+      el("div", { class: "card les-done" },
+        el("div", { class: "big" }, "문형 수업 끝"),
+        last ? [el("div", { class: "note", style: "margin-top:6px" }, "오늘은 이만큼 길게 말했어요."),
+          el("div", { class: "les-final" }, last.en), el("div", { class: "note" }, last.ko), el("div", { class: "spk-compare" }, sp)] : null),
+      el("button", { class: "primary", onclick: nextStep }, "다음: 🗣️ 패턴 연습 ▶"),
+      el("button", { class: "secondary", style: "width:100%;margin-top:8px", onclick: () => go(0) }, "처음부터 다시"));
+    return;
+  }
+
+  if (sc.kind === "quiz") {
+    const q = sc.q;
+    let picked = false;
+    const why = el("div", { class: "les-why", hidden: true }, sc.listen ? [el("b", {}, q.q), el("div", {}, q.q_ko || ""), el("div", { style: "margin-top:6px" }, q.why_ko || "")] : (q.why_ko || ""));
+    const again = sc.listen ? el("button", { type: "button", class: "rv-listen-btn" }, "🔊 질문 다시 듣기") : null;
+    if (again) again.onclick = () => speak(q.q, { btn: again });
+    const nextB = el("button", { type: "button", class: "primary", hidden: true, onclick: () => go(i + 1) }, "다음 ▶");
+    const grid = el("div", { class: "rv-choices" }, q.choices.map((c, k) => {
+      const b = el("button", { type: "button", class: "choice" }, c);
+      b.onclick = () => {
+        if (picked) return;
+        picked = true;
+        const ok = k === q.answer;
+        grid.querySelectorAll("button").forEach((bb, kk) => { bb.disabled = true; if (kk === q.answer) bb.classList.add("ok"); });
+        if (!ok) b.classList.add("bad");
+        why.hidden = false;
+        speak(sc.listen ? q.choices[q.answer] : q.q.replace(/_{2,}/, q.choices[q.answer]));
+        if (ok) { passFx(); if (!(CR.lesOk ||= {})[i]) { CR.lesOk[i] = true; addScore(2); } CR_LES_TIMER = setTimeout(() => { if (onLesson()) go(i + 1); }, 1800); }
+        else nextB.hidden = false;
+      };
+      return b;
+    }));
+    put(body, head, guide, el("div", { class: "card les-quiz" + (sc.listen ? " rv-listen" : "") }, sc.listen ? [el("div", { class: "rv-listen-ico" }, "🎧"), again] : el("div", { class: "les-q" }, q.q), grid, why, nextB), nav);
+    if (sc.listen) setTimeout(() => { if (onLesson() && !picked) speak(q.q, { btn: again }); }, 300);
+    return;
+  }
+
+  // 말하기 화면
+  const extras = [];
+  if (sc.blank) extras.push(el("div", { class: "vb-word-chip" }, el("span", { class: "vbw-tag" }, "넣을 말"), el("b", {}, sc.blank)));
+  if (sc.rung > 0) extras.push(el("div", { class: "les-rungs" }, L.ladder.slice(0, sc.rung).map((x) => el("div", {}, "✓ " + x.en))));
+  if (sc.wrong) extras.push(el("div", { class: "les-wrong" }, el("s", {}, sc.wrong.wrong), el("span", {}, sc.wrong.why_ko || "")));
+  const mode = CR.lesRetry ? "open" : sc.mode;
+  put(body, head, guide, extras, speakDrillCard({
+    target: sc.en,
+    ko: sc.ko,
+    maskMode: mode,
+    keys: sc.keys || (sc.blank ? [sc.blank] : []),
+    forceBlank: sc.blank || "",
+    limit: 0,
+    cleanStage: true,
+    autoPlayAudio: mode === "open" && !CR.lesRetry,
+    autoMic: !!CR.lesRetry,
+    passCheck: (t) => judgeSpeech(sc.en, t, "", 72).ok,
+    onDone: (said) => {
+      const ok = judgeSpeech(sc.en, said, "", 72).ok;
+      const sent = el("div");
+      mountKaraoke(sent, sc.en, { keys: sc.keys || (sc.blank ? [sc.blank] : []), maskMode: "open" }).revealAll(ok);
+      const sp = el("button", { type: "button", class: "tool" }, "🔊 원어민"); sp.onclick = () => { clearTimeout(CR_LES_TIMER); speak(sc.en, { btn: sp }); };
+      const slow = el("button", { type: "button", class: "tool" }, "🐢 천천히"); slow.onclick = () => { clearTimeout(CR_LES_TIMER); speak(sc.en, { slow: true, btn: slow }); };
+      const retryB = el("button", { type: "button", class: "secondary", onclick: () => { clearTimeout(CR_LES_TIMER); stopSpeak(); CR.lesRetry = true; renderCourse(); } }, "🎤 다시 말하기");
+      const nextB = el("button", { type: "button", class: "primary", style: "margin-top:0", onclick: () => go(i + 1) }, "다음 ▶");
+      if (ok) {
+        addSpokenCount(1);
+        if (!(CR.lesOk ||= {})[i]) { CR.lesOk[i] = true; addScore(2); }
+        passFx();
+        CR_LES_TIMER = setTimeout(() => { if (onLesson()) go(i + 1); }, 1200);
+      } else {
+        speak(sc.en);
+      }
+      put(body, head, guide,
+        el("div", { class: "card spk-card rv-result", onclick: () => clearTimeout(CR_LES_TIMER) },
+          el("div", { class: "spk-top" }, el("span", { class: "spk-pill " + (ok ? "ok" : "bad") }, ok ? "✓ 좋아요!" : said ? "다시 확인" : "정답")),
+          ok || !said ? el("div", { class: "spk-stage", style: "min-height:56px" }, sent) : pronDiff(sc.en, said, "").node,
+          sc.ko ? el("div", { class: "note", style: "text-align:center" }, sc.ko) : null,
+          !ok && said ? el("div", { class: "note", style: "text-align:center" }, "내 말(인식): " + said) : null,
+          el("div", { class: "spk-compare" }, sp, slow),
+          el("div", { class: "row-btns", style: "margin-top:12px" }, ok ? null : retryB, nextB),
+          !ok && said ? el("div", { class: "spkc-sub-links" }, el("button", { type: "button", class: "spkc-foot-link", onclick: () => go(i + 1) }, "맞게 말했는데 잘못 들었어요")) : null),
+        nav);
+    },
+  }), nav);
+}
+
 function stepEnSpeakLesson(body) {
   const p = CR.pkg;
   const pat = p.pattern || { form: "", meaning_ko: "", explain_ko: "", examples: [] };
@@ -4071,7 +4217,7 @@ function stepEnSpeakLesson(body) {
 
 // ---------- 1단계: 🎬 1타 직강 개념 강의 (영어: 스픽식 인터랙티브 레슨 / 일본어: 원어민 직강 + 칠판) ----------
 function stepLecture(body) {
-  if (LANG === "en") return stepEnSpeakLesson(body);
+  if (LANG === "en") return stepEnLesson(body);
   const p = CR.pkg;
   const pat = p.pattern || { form: "", meaning_ko: "", explain_ko: "", examples: [] };
   const exprs = (p.expressions || []).slice(0, 5);
@@ -4656,7 +4802,7 @@ function stepPrep(body) {
     isEnFoundation() ? (enPrepEarWarmup(exprs, words) || quickCheck) : quickCheck,
     el("div", { class: "row-btns", style: "margin-top:12px" },
       CR.step > 0 ? el("button", { class: "secondary", onclick: () => { stopPrepPlay(); prevStep(); } }, "← 원어민 직강") : null,
-      el("button", { class: "primary", style: "margin-top:0", onclick: () => { stopPrepPlay(); nextStep(); } }, LANG === "en" ? "다음: 🎯 핵심 레슨 (공식 + 바로 말하기) ▶" : "다음: 🗣️ 패턴 연습 ▶")));
+      el("button", { class: "primary", style: "margin-top:0", onclick: () => { stopPrepPlay(); nextStep(); } }, LANG === "en" ? "다음: 🎯 문형 수업 (3분) ▶" : "다음: 🗣️ 패턴 연습 ▶")));
 }
 
 // ---------- 영어 입문·기초 전용: 어순 블록 조립 · 눈덩이 꼬리 잇기 · 질문 첫 2단어 신호 · 답변 뼈대 ----------
@@ -5156,7 +5302,7 @@ function stepPattern(body) {
     slimFormula,
     focusCard,
     el("div", { class: "row-btns step-bottom-bar" },
-      el("button", { class: "secondary", onclick: prevStep }, LANG === "en" ? "← 핵심 레슨" : "← 표현·단어"),
+      el("button", { class: "secondary", onclick: prevStep }, LANG === "en" ? "← 문형 수업" : "← 표현·단어"),
       el("button", { class: "primary", style: "margin-top:0", onclick: nextStep }, "⚡ 집중 스피킹 ▶")));
 
   // 패턴 연습 문장 진입 시 원어민 정석 발음을 먼저 자동으로 들려주고 따라 말하도록 유도 (어순 조립 모드 제외)
