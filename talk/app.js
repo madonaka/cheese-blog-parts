@@ -3667,6 +3667,34 @@ function prefetchEnCheatSheet() {
 // 사용자 평(2026-12-01): 예전 요약표는 「뭘 해야 하는지 안 와닿고 쓸모없는 내용이 많다」. 그래서
 // 한 화면에 한 가지만, 맨 위 한 줄이 「지금 할 일」, 그리고 곧바로 말하기. 차례: 문형 → 바꿔 말하기 3 → 길게 말하기 3단 → 자주 틀리는 곳 → 확인 2
 // 한국어 음성 설명은 없음(글 한 줄). 영어만 원어민 음성.
+// 말한 뒤의 결과 카드. speakDrillCard(cleanStage) 와 뼈대가 같다(위: 문장 / 아래: 한 줄 + 단추 줄 + 작은 글 줄).
+// 마이크 화면과 결과 화면을 오갈 때 카드 크기와 단추 자리가 움직이지 않게 하려는 것(사용자 평: 「커졌다 작아졌다 해서 어지럽다」).
+// 가운데 큰 단추는 마이크가 있던 바로 그 자리: 맞으면 ▶(다음), 틀리면 🎤(다시 말하기). 🔊 🐢 도 같은 자리.
+function speakResultCard({ ok, label, target, main, notes = null, top = null, keepBadge = false, heard = "", onNext, onRetry, misLink = null, onTouch = null, nav = null, nextTitle = "다음" }) {
+  const sp = el("button", { type: "button", class: "spk-sub-btn", title: "원어민 듣기" }, "🔊");
+  sp.onclick = () => { onTouch?.(); speak(target, { btn: sp }); };
+  const slow = el("button", { type: "button", class: "spk-sub-btn", title: "천천히 듣기" }, "🐢");
+  slow.onclick = () => { onTouch?.(); speak(target, { slow: true, btn: slow }); };
+  const big = ok
+    ? el("button", { type: "button", class: "mic go", title: nextTitle, onclick: onNext }, "▶")
+    : el("button", { type: "button", class: "mic", title: "다시 말하기", onclick: onRetry }, "🎤");
+  const small = ok
+    ? el("button", { type: "button", class: "spk-sub-btn", title: "한 번 더 말하기", onclick: onRetry }, "🎤")
+    : el("button", { type: "button", class: "spk-sub-btn", title: nextTitle, onclick: onNext }, "▶");
+  return el("div", { class: "card spk-card spkc-card spkc-result " + (ok ? "is-ok" : "is-bad"), onclick: onTouch },
+    el("div", { class: "spkc-prompt-zone" },
+      top,
+      // 말하기 카드에 단계 이름표가 있었으면 그 자리만 비워 둠(문장이 위로 당겨지지 않게)
+      keepBadge ? el("span", { class: "spkc-badge", style: "visibility:hidden" }, "·") : null,
+      el("div", { class: "spkc-open-box" }, main, notes)),
+    el("div", { class: "spkc-controls" },
+      // 판정 표시는 단추 바로 위 한 줄 자리에(마이크 화면에서 「듣고 있어요…」가 뜨던 자리) → 문장이 밀리지 않음
+      el("div", { class: "spkc-live-slot" }, el("span", { class: "spk-pill " + (ok ? "ok" : "bad") }, label), heard ? el("div", { class: "spk-heard", lang: LANG }, heard) : null),
+      el("div", { class: "spk-dock spkc-dock" }, sp, slow, big, small),
+      el("div", { class: "spkc-sub-links" }, misLink || el("span", { class: "spkc-foot-link", style: "visibility:hidden" }, "·"))),
+    nav);
+}
+
 let CR_LES_ERR = "", CR_LES_TIMER = null;
 function fetchEnLesson(force = false) {
   if (CR_LEC_LOADING || !CR) return;
@@ -3689,6 +3717,8 @@ function stepEnLesson(body) {
   clearTimeout(CR_LES_TIMER);
   body.className = "";
   const L = CR.pkg.lecture?.lesson;
+  // 수업 화면은 화면 높이를 꽉 채워 고정: 머리(문형) · 할 일 한 줄 · 카드(남는 높이 전부) · 이전/건너뛰기. 어느 화면에서도 단추 자리가 같음
+  if (L) body.className = "step-fill-body les-fill";
   if (!L) {
     if (CR_LES_ERR) {
       put(body, el("div", { class: "card" },
@@ -3727,7 +3757,6 @@ function stepEnLesson(body) {
   };
   const head = el("div", { class: "les-head" },
     el("div", { class: "les-formula" }, el("b", {}, L.formula), el("span", {}, L.formula_ko)),
-    sc.first && L.when_ko ? el("div", { class: "les-when" }, L.when_ko) : null,
     el("div", { class: "les-dots" }, screens.slice(0, -1).map((_, k) => el("i", { class: k < i ? "ok" : k === i ? "now" : "" }))));
   const guide = sc.kind !== "done" ? el("div", { class: "les-guide" }, el("span", { class: "les-tag" }, sc.tag), el("p", {}, sc.guide)) : null;
   const nav = el("div", { class: "les-nav" },
@@ -3754,7 +3783,8 @@ function stepEnLesson(body) {
     const why = el("div", { class: "les-why", hidden: true }, sc.listen ? [el("b", {}, q.q), el("div", {}, q.q_ko || ""), el("div", { style: "margin-top:6px" }, q.why_ko || "")] : (q.why_ko || ""));
     const again = sc.listen ? el("button", { type: "button", class: "rv-listen-btn" }, "🔊 질문 다시 듣기") : null;
     if (again) again.onclick = () => speak(q.q, { btn: again });
-    const nextB = el("button", { type: "button", class: "primary", hidden: true, onclick: () => go(i + 1) }, "다음 ▶");
+    // 「다음」 단추는 처음부터 맨 아래 같은 자리에 있고(고르기 전에는 흐림), 해설은 미리 비워 둔 자리에 나타남 → 고른 뒤에도 보기가 안 밀림
+    const nextB = el("button", { type: "button", class: "primary", disabled: true, onclick: () => go(i + 1) }, "다음 ▶");
     const grid = el("div", { class: "rv-choices" }, q.choices.map((c, k) => {
       const b = el("button", { type: "button", class: "choice" }, c);
       b.onclick = () => {
@@ -3764,24 +3794,33 @@ function stepEnLesson(body) {
         grid.querySelectorAll("button").forEach((bb, kk) => { bb.disabled = true; if (kk === q.answer) bb.classList.add("ok"); });
         if (!ok) b.classList.add("bad");
         why.hidden = false;
+        nextB.disabled = false;
+        why.scrollIntoView({ block: "nearest" });
         speak(sc.listen ? q.choices[q.answer] : q.q.replace(/_{2,}/, q.choices[q.answer]));
         if (ok) { passFx(); if (!(CR.lesOk ||= {})[i]) { CR.lesOk[i] = true; addScore(2); } CR_LES_TIMER = setTimeout(() => { if (onLesson()) go(i + 1); }, 1800); }
-        else nextB.hidden = false;
       };
       return b;
     }));
-    put(body, head, guide, el("div", { class: "card les-quiz" + (sc.listen ? " rv-listen" : "") }, sc.listen ? [el("div", { class: "rv-listen-ico" }, "🎧"), again] : el("div", { class: "les-q" }, q.q), grid, why, nextB), nav);
+    put(body, head, guide, el("div", { class: "card les-quiz" + (sc.listen ? " rv-listen" : ""), onclick: () => { if (picked) clearTimeout(CR_LES_TIMER); } },
+      el("div", { class: "les-quiz-scroll" },
+        el("div", { class: "les-quiz-top" }, sc.listen ? [el("div", { class: "rv-listen-ico" }, "🎧"), again] : el("div", { class: "les-q" }, q.q)),
+        grid, el("div", { class: "les-why-slot" }, why)),
+      nextB), nav);
     if (sc.listen) setTimeout(() => { if (onLesson() && !picked) speak(q.q, { btn: again }); }, 300);
     return;
   }
 
-  // 말하기 화면
-  const extras = [];
-  if (sc.blank) extras.push(el("div", { class: "vb-word-chip" }, el("span", { class: "vbw-tag" }, "넣을 말"), el("b", {}, sc.blank)));
-  if (sc.rung > 0) extras.push(el("div", { class: "les-rungs" }, L.ladder.slice(0, sc.rung).map((x) => el("div", {}, "✓ " + x.en))));
-  if (sc.wrong) extras.push(el("div", { class: "les-wrong" }, el("s", {}, sc.wrong.wrong), el("span", {}, sc.wrong.why_ko || "")));
+  // 말하기 화면: 곁들이는 것(언제 쓰는지 · 넣을 말 · 앞 단 문장 · 틀린 문장)은 카드 안 맨 위에. 마이크 화면과 결과 화면에 똑같이 나옴
+  const topSlot = () => {
+    const xs = [];
+    if (sc.first && L.when_ko) xs.push(el("div", { class: "les-when" }, L.when_ko));
+    if (sc.blank) xs.push(el("div", { class: "vb-word-chip" }, el("span", { class: "vbw-tag" }, "넣을 말"), el("b", {}, sc.blank)));
+    if (sc.rung > 0) xs.push(el("div", { class: "les-rungs" }, L.ladder.slice(0, sc.rung).map((x) => el("div", {}, "✓ " + x.en))));
+    if (sc.wrong) xs.push(el("div", { class: "les-wrong" }, el("s", {}, sc.wrong.wrong), el("span", {}, sc.wrong.why_ko || "")));
+    return xs.length ? el("div", { class: "spkc-top-slot" }, xs) : null;
+  };
   const mode = CR.lesRetry ? "open" : sc.mode;
-  put(body, head, guide, extras, speakDrillCard({
+  const micCard = speakDrillCard({
     target: sc.en,
     ko: sc.ko,
     maskMode: mode,
@@ -3796,10 +3835,6 @@ function stepEnLesson(body) {
       const ok = judgeSpeech(sc.en, said, "", 72).ok;
       const sent = el("div");
       mountKaraoke(sent, sc.en, { keys: sc.keys || (sc.blank ? [sc.blank] : []), maskMode: "open" }).revealAll(ok);
-      const sp = el("button", { type: "button", class: "tool" }, "🔊 원어민"); sp.onclick = () => { clearTimeout(CR_LES_TIMER); speak(sc.en, { btn: sp }); };
-      const slow = el("button", { type: "button", class: "tool" }, "🐢 천천히"); slow.onclick = () => { clearTimeout(CR_LES_TIMER); speak(sc.en, { slow: true, btn: slow }); };
-      const retryB = el("button", { type: "button", class: "secondary", onclick: () => { clearTimeout(CR_LES_TIMER); stopSpeak(); CR.lesRetry = true; renderCourse(); } }, "🎤 다시 말하기");
-      const nextB = el("button", { type: "button", class: "primary", style: "margin-top:0", onclick: () => go(i + 1) }, "다음 ▶");
       if (ok) {
         addSpokenCount(1);
         if (!(CR.lesOk ||= {})[i]) { CR.lesOk[i] = true; addScore(2); }
@@ -3809,17 +3844,25 @@ function stepEnLesson(body) {
         speak(sc.en);
       }
       put(body, head, guide,
-        el("div", { class: "card spk-card rv-result", onclick: () => clearTimeout(CR_LES_TIMER) },
-          el("div", { class: "spk-top" }, el("span", { class: "spk-pill " + (ok ? "ok" : "bad") }, ok ? "✓ 좋아요!" : said ? "다시 확인" : "정답")),
-          ok || !said ? el("div", { class: "spk-stage", style: "min-height:56px" }, sent) : pronDiff(sc.en, said, "").node,
-          sc.ko ? el("div", { class: "note", style: "text-align:center" }, sc.ko) : null,
-          !ok && said ? el("div", { class: "note", style: "text-align:center" }, "내 말(인식): " + said) : null,
-          el("div", { class: "spk-compare" }, sp, slow),
-          el("div", { class: "row-btns", style: "margin-top:12px" }, ok ? null : retryB, nextB),
-          !ok && said ? el("div", { class: "spkc-sub-links" }, el("button", { type: "button", class: "spkc-foot-link", onclick: () => go(i + 1) }, "맞게 말했는데 잘못 들었어요")) : null),
+        speakResultCard({
+          ok,
+          label: ok ? "✓ 좋아요!" : said ? "다시 확인" : "정답",
+          target: sc.en,
+          top: topSlot(),
+          main: ok || !said ? sent : pronDiff(sc.en, said, "").node,
+          notes: sc.ko ? el("div", { class: "spkc-res-ko" }, sc.ko) : null,
+          heard: ok ? "" : said ? "내 말: " + said : "듣고 나서 🎤를 눌러 따라 말해 보세요",
+          onNext: () => go(i + 1),
+          onRetry: () => { clearTimeout(CR_LES_TIMER); stopSpeak(); CR.lesRetry = true; renderCourse(); },
+          misLink: !ok && said ? el("button", { type: "button", class: "spkc-foot-link", onclick: () => go(i + 1) }, "맞게 말했는데 잘못 들었어요") : null,
+          onTouch: () => clearTimeout(CR_LES_TIMER),
+        }),
         nav);
     },
-  }), nav);
+  });
+  const ts = topSlot();
+  if (ts) micCard.querySelector(".spkc-prompt-zone")?.prepend(ts);
+  put(body, head, guide, micCard, nav);
 }
 
 function stepEnSpeakLesson(body) {
@@ -5715,21 +5758,21 @@ function stepCourseBlitz(body) {
           fixBox = el("div", { class: "blitz-fix-box" }, fixBadge, fixHeard, fixMic);
         }
 
-        body.className = "";
+        // 결과도 말하기 카드와 같은 틀(화면을 채우는 같은 크기의 카드 · 아래 단추 줄 같은 자리 · 맨 아래 단계 이동 줄 그대로).
+        // 내용이 많은 「즉시 교정」은 카드 안에서만 스크롤 → 카드가 커졌다 작아졌다 하지 않음
+        body.className = "step-fill-body";
         put(body, head, modeBar,
-          el("div", { class: "card spk-card" },
-            el("div", { class: "spk-top" },
-              el("span", { class: "spk-stage-tag" }, `${pct}%${ok && sec <= 5 ? ` · ⚡${sec.toFixed(1)}초` : ""}`),
-              el("span", { class: "spk-pill " + (ok ? "ok" : "bad") }, ok ? "✓ 완벽" : "즉시 교정"),
-              starBtn({ text: it.ja, reading: it.reading || "", meaning_ko: it.ko, kind: "sentence" })),
+          el("div", { class: "card spk-card spkc-card blitz-res" },
+            el("div", { class: "spkc-star" }, starBtn({ text: it.ja, reading: it.reading || "", meaning_ko: it.ko, kind: "sentence" })),
+            el("div", { class: "blitz-res-scroll" + (ok ? " is-ok" : "") },
             jg.why ? el("div", { class: "note", style: "text-align:center;color:#b91c1c;font-weight:700;margin-bottom:6px" }, jg.why) : null,
-            ok ? el("div", { class: "spk-stage", style: "min-height:64px" }, doneSent) : diff.node,
+            ok ? el("div", { class: "spk-stage", style: "min-height:0;padding:0" }, doneSent) : diff.node,
             LANG === "ja" && it.reading ? el("div", { class: "spk-reading" }, it.reading) : null,
-            el("div", { class: "spk-compare" }, sp, slow),
-            pronSelfCheckBar(it.ja, audioUrl),
             el("div", { class: "spk-hint-row" }, el("span", { class: "spk-hint-tag" }, "Hint"), el("span", {}, it.ko)),
             !ok ? el("div", { class: "note", lang: LANG, style: "text-align:center" }, "내 말(인식): " + (said || "(무응답)")) : null,
-            fixBox,
+            fixBox, // 틀렸을 때 바로 할 일(따라 말하기 2번)을 스크롤 없이 보이는 자리에
+            el("div", { class: "spk-compare" }, sp, slow),
+            pronSelfCheckBar(it.ja, audioUrl),
             !ok && said ? altCard(it.ja, said, it.ko, (v) => {
               if (v !== "ok_alt" || !B.wrong.includes(B.i)) return;
               B.wrong = B.wrong.filter((x) => x !== B.i); B.passed++; B.streak++; if (B.streak > B.bestStreak) B.bestStreak = B.streak;
@@ -5738,8 +5781,16 @@ function stepCourseBlitz(body) {
               addScore(1); saveCR(); passFx({ vol: 0.12 });
             }) : null,
             !ok && said ? (() => { const slot = el("div"); const cb = el("button", { class: "tool", onclick: () => { cb.remove(); slot.replaceChildren(pronTipCard(it.ja, said, it.reading || "") || ""); } }, "🗣 발음 코치"); return el("div", { style: "text-align:center;margin-top:6px" }, cb, slot); })() : null,
-            ok ? (() => { const slot = el("div"); const cb = el("button", { class: "tool", onclick: () => { cb.remove(); slot.replaceChildren(altCard(it.ja, "", it.ko)); } }, "💬 비슷한 표현"); return el("div", { style: "text-align:center;margin-top:4px" }, cb, slot); })() : null,
-            el("div", { class: "row-btns", style: "margin-top:12px" }, retryBtn, nextBtn)));
+            ok ? (() => { const slot = el("div"); const cb = el("button", { class: "tool", onclick: () => { cb.remove(); slot.replaceChildren(altCard(it.ja, "", it.ko)); } }, "💬 비슷한 표현"); return el("div", { style: "text-align:center;margin-top:4px" }, cb, slot); })() : null),
+            el("div", { class: "spkc-controls" },
+              el("div", { class: "spkc-live-slot" },
+                el("span", { class: "spk-pill " + (ok ? "ok" : "bad") }, `${ok ? "✓ 완벽" : "즉시 교정"} · ${pct}%${ok && sec <= 5 ? ` · ⚡${sec.toFixed(1)}초` : ""}`)),
+              el("div", { class: "row-btns blitz-res-btns" }, retryBtn, nextBtn),
+              el("div", { class: "spkc-sub-links" }, el("span", { class: "spkc-foot-link", style: "visibility:hidden" }, "·"))),
+            el("div", { class: "vt-card-nav" },
+              el("button", { type: "button", disabled: B.i <= 0, onclick: () => { stopSpeak(); stopMyAudio(); if (rec) { try { rec.abort(); } catch {} } B.i = Math.max(0, B.i - 1); saveCR(); renderCourse(); } }, "‹ 이전"),
+              el("button", { type: "button", onclick: goNext }, "건너뛰기 ›"))),
+          bottomNav);
         if (!ok) speak(it.ja); else passFx();
       },
     }),
@@ -8197,12 +8248,13 @@ function reviewRun(root) {
   const koHint = x.useEx ? (x.exKo || x.m || "") : (x.m || "");
   const wordOk = (t) => x.useEx && mode !== "open" && judgeSpeech(x.w, t, "", 78).ok; // 빈칸·가림에서는 그 말만 말해도 통과
   const stage = VS.retry ? "보고 다시 말하기" : { open: x.seen ? "보고 말하기" : "새로 들어온 말 · 보고 말하기", cloze: "빈칸 채워 말하기", blind: "한국어만 보고 말하기" }[mode];
-  const chip = x.useEx && x.m
+  // 카드 위 한 줄(말·뜻)은 자리를 늘 잡아 둠 → 있는 카드와 없는 카드, 마이크 화면과 결과 화면에서 카드가 같은 자리
+  const chip = el("div", { class: "rv-chip-slot" }, x.useEx && x.m
     ? el("div", { class: "vb-word-chip" }, mode === "open"
         ? [el("span", { class: "vbw-tag" }, "오늘의 말"), el("b", {}, x.w), el("span", { class: "vbw-m" }, x.m)]
         : [el("span", { class: "vbw-tag" }, "빈칸의 뜻"), el("span", { class: "vbw-m" }, x.m)])
-    : null;
-  put(root, head, chip, speakDrillCard({
+    : null);
+  const micCard = speakDrillCard({
     target,
     reading: x.useEx ? "" : (x.r || ""),
     ko: koHint,
@@ -8233,18 +8285,16 @@ function reviewRun(root) {
       if (ok) addSpokenCount(1);
       rvResult(root, head, x, { idx, target, said, ok, wordOnly: !jf.ok && jw, go });
     },
-  }));
+  });
+  micCard.classList.add("spkc-fixed");
+  put(root, head, chip, micCard);
 }
 
 function rvResult(root, head, x, r) {
   const firstOk = !!VS.out[x.id]?.ok;
   const sent = el("div");
   mountKaraoke(sent, r.target, { keys: x.useEx ? [x.w] : [], maskMode: "open" }).revealAll(r.ok);
-  const sp = el("button", { type: "button", class: "tool" }, "🔊 원어민"); sp.onclick = () => { clearVocabAutoTimer(); speak(r.target, { btn: sp }); };
-  const slow = el("button", { type: "button", class: "tool" }, "🐢 천천히"); slow.onclick = () => { clearVocabAutoTimer(); speak(r.target, { slow: true, btn: slow }); };
   const last = r.idx + 1 >= VS.queue.length;
-  const nextB = el("button", { type: "button", class: "primary", style: "margin-top:0", onclick: () => r.go(r.idx + 1) }, last ? "끝내기 ▶" : "다음 ▶");
-  const retryB = el("button", { type: "button", class: "secondary", onclick: () => { clearVocabAutoTimer(); stopSpeak(); VS.retry = true; renderWeak(); } }, "🎤 다시 말하기");
   // 맞게 말했는데 음성 인식이 잘못 들은 경우: 통과로 고쳐 줌(틀린 말로 쌓이지 않게)
   const misB = !firstOk && r.said
     ? el("button", { type: "button", class: "spkc-foot-link", onclick: () => { VS.out[x.id].ok = true; VS.passed++; passFx({ vol: 0.1 }); r.go(r.idx + 1); } }, "맞게 말했는데 잘못 들었어요")
@@ -8256,16 +8306,26 @@ function rvResult(root, head, x, r) {
   } else {
     speak(r.target);
   }
-  put(root, head,
-    el("div", { class: "card spk-card rv-result", onclick: clearVocabAutoTimer },
-      el("div", { class: "spk-top" }, el("span", { class: "spk-pill " + (r.ok ? "ok" : "bad") }, label)),
-      r.ok || !r.said ? el("div", { class: "spk-stage", style: "min-height:56px" }, sent) : pronDiff(r.target, r.said, "").node,
-      el("div", { class: "rv-ans" }, el("b", {}, x.w), x.m ? el("span", {}, x.m) : null),
-      x.useEx && x.exKo ? el("div", { class: "note", style: "text-align:center" }, x.exKo) : null,
-      !r.ok && r.said ? el("div", { class: "note", style: "text-align:center" }, "내 말(인식): " + r.said) : null,
-      el("div", { class: "spk-compare" }, sp, slow),
-      el("div", { class: "row-btns", style: "margin-top:12px" }, r.ok && firstOk ? null : retryB, nextB),
-      misB ? el("div", { class: "spkc-sub-links" }, misB) : null));
+  // 마이크 화면과 같은 뼈대(카드 위 한 줄 + 같은 높이의 카드 + 카드 안 이전/건너뛰기)
+  const chip = el("div", { class: "rv-chip-slot" }, x.useEx && x.m
+    ? el("div", { class: "vb-word-chip" }, el("span", { class: "vbw-tag" }, "오늘의 말"), el("b", {}, x.w), el("span", { class: "vbw-m" }, x.m))
+    : null);
+  const card = speakResultCard({
+    ok: r.ok, label, target: r.target, keepBadge: true,
+    main: r.ok || !r.said ? sent : pronDiff(r.target, r.said, "").node,
+    notes: x.useEx ? (x.exKo ? el("div", { class: "spkc-res-ko" }, x.exKo) : null) : (x.m ? el("div", { class: "spkc-res-ko" }, x.m) : null),
+    heard: r.ok ? "" : r.said ? "내 말: " + r.said : "듣고 나서 🎤를 눌러 따라 말해 보세요",
+    onNext: () => r.go(r.idx + 1),
+    onRetry: () => { clearVocabAutoTimer(); stopSpeak(); VS.retry = true; renderWeak(); },
+    misLink: misB,
+    onTouch: clearVocabAutoTimer,
+    nextTitle: last ? "끝내기" : "다음",
+    nav: el("div", { class: "vt-card-nav" },
+      el("button", { type: "button", disabled: r.idx === 0, onclick: () => r.go(r.idx - 1) }, "‹ 이전"),
+      el("button", { type: "button", onclick: () => r.go(r.idx + 1) }, last ? "끝내기 ›" : "다음 ›")),
+  });
+  card.classList.add("spkc-fixed");
+  put(root, head, chip, card);
 }
 
 // 듣고 뜻 고르기: 소리만 듣고 뜻을 바로 아는 힘(시험에서 쓰는 쪽)
@@ -8277,7 +8337,8 @@ function rvListenCard(root, head, x, idx, go) {
   let picked = false;
   const sp = el("button", { type: "button", class: "rv-listen-btn" }, "🔊 다시 듣기"); sp.onclick = () => speak(x.w, { btn: sp });
   const reveal = el("div", { class: "rv-ans", hidden: true }, el("b", {}, x.w), el("span", {}, x.m), x.ex ? el("div", { class: "note" }, x.ex) : null);
-  const nextB = el("button", { type: "button", class: "primary", hidden: true, onclick: () => go(idx + 1) }, idx + 1 >= VS.queue.length ? "끝내기 ▶" : "다음 ▶");
+  // 「다음」 단추와 정답 자리는 처음부터 잡아 둠(고른 뒤에 카드가 늘어나지 않게)
+  const nextB = el("button", { type: "button", class: "primary", disabled: true, onclick: () => go(idx + 1) }, idx + 1 >= VS.queue.length ? "끝내기 ▶" : "다음 ▶");
   const grid = el("div", { class: "rv-choices" }, x._choices.map((m) => {
     const b = el("button", { type: "button", class: "choice" }, m);
     b.onclick = () => {
@@ -8288,16 +8349,18 @@ function rvListenCard(root, head, x, idx, go) {
       grid.querySelectorAll("button").forEach((bb) => { bb.disabled = true; if (bb.textContent === x.m) bb.classList.add("ok"); });
       if (!ok) b.classList.add("bad");
       reveal.hidden = false;
+      nextB.disabled = false;
       if (ok) { passFx(); VS_AUTO_TIMER = setTimeout(() => { VS_AUTO_TIMER = null; if (VS.phase === "rv" && VS.i === idx) go(idx + 1); }, 1100); }
-      else { nextB.hidden = false; speak(x.w); }
+      else speak(x.w);
     };
     return b;
   }));
-  put(root, head,
-    el("div", { class: "card spk-card rv-listen" },
-      el("span", { class: "spkc-badge st-cloze" }, "듣고 뜻 고르기"),
-      el("div", { class: "rv-listen-ico" }, "🎧"),
-      sp, grid, reveal, nextB));
+  put(root, head, el("div", { class: "rv-chip-slot" }),
+    el("div", { class: "card spk-card rv-listen rv-quiz" },
+      el("div", { class: "les-quiz-scroll" },
+        el("div", { class: "les-quiz-top" }, el("span", { class: "spkc-badge st-cloze" }, "듣고 뜻 고르기"), el("div", { class: "rv-listen-ico" }, "🎧"), sp),
+        grid, el("div", { class: "les-why-slot" }, reveal)),
+      nextB));
   setTimeout(() => { if (VS.phase === "rv" && VS.i === idx && !picked) speak(x.w, { btn: sp }); }, 250);
 }
 
