@@ -3657,7 +3657,7 @@ function renderDay(root) {
 let CR_EN_LEC_FETCHED_KEY = "";
 function prefetchEnCheatSheet() {
   if (LANG !== "en" || !CR?.pkg || CR.pkg.test || CR_LEC_LOADING) return;
-  if (Number(CR.pkg.lecture?.v || 0) >= 7 && CR.pkg.lecture?.lesson) return;
+  if (Number(CR.pkg.lecture?.v || 0) >= 8 && CR.pkg.lecture?.lesson) return;
   const fetchKey = `${CR.key}:${CR.day}`;
   if (CR_EN_LEC_FETCHED_KEY === fetchKey) return;
   CR_EN_LEC_FETCHED_KEY = fetchKey;
@@ -3718,7 +3718,7 @@ function stepEnLesson(body) {
   clearTimeout(CR_LES_TIMER);
   body.className = "";
   // 폰에 남아 있는 예전 판(v5 미만: 그날 익힌 말 밖의 낱말도 씀, 낱말 도움 없음)은 쓰지 않고 새로 받음
-  const L = Number(CR.pkg.lecture?.v || 0) >= 7 ? CR.pkg.lecture?.lesson : null;
+  const L = Number(CR.pkg.lecture?.v || 0) >= 8 ? CR.pkg.lecture?.lesson : null;
   // 수업 화면은 화면 높이를 꽉 채워 고정: 머리(문형) · 할 일 한 줄 · 카드(남는 높이 전부) · 이전/건너뛰기. 어느 화면에서도 단추 자리가 같음
   if (L) body.className = "step-fill-body les-fill";
   if (!L) {
@@ -5044,6 +5044,18 @@ function enOrdOf(sentence, own = "") {
   if (!key) return "";
   return (CR?.pkg?.lecture?.lesson?.ords || []).find((x) => normOrd(x.en) === key)?.ord || "";
 }
+// 문장을 뜻 덩어리로 나눈 것: [{ en: "at home", ko: "집에 있어요" }, …]. 문형 수업이 만들어 둔 것(lesson.ords 의 parts·ord)을 쓰되,
+// 덩어리를 이었을 때 원문과 같을 때만 믿음. 「어순 조립」 조각과 자리 이름표에 씀(기계로 자르면 I'm at | home 처럼 잘못 잘림)
+function enPartsOf(sentence) {
+  if (LANG !== "en") return null;
+  const key = normOrd(sentence);
+  const hit = key ? (CR?.pkg?.lecture?.lesson?.ords || []).find((x) => normOrd(x.en) === key) : null;
+  if (!hit?.parts) return null;
+  const en = hit.parts.split("/").map((x) => x.trim()).filter(Boolean);
+  const ko = String(hit.ord || "").split("/").map((x) => x.trim()).filter(Boolean);
+  if (en.length < 2 || en.length > 6 || normOrd(en.join(" ")) !== key) return null;
+  return en.map((e, k) => ({ en: e, ko: ko.length === en.length ? ko[k] : "" }));
+}
 function ordLineEl(ord) {
   const parts = String(ord || "").split("/").map((x) => x.trim()).filter(Boolean);
   if (parts.length < 2) return null;
@@ -5075,6 +5087,9 @@ function splitEnChunks(sent) {
   }
   if (buf.length) raw.push(buf.join(" "));
 
+  // 전치사·관사·소유격·꾸미는 말 바로 뒤에서 끊으면 「I'm at | home」처럼 뜻이 깨짐 → 끊는 자리를 그 앞으로 당김
+  const GLUE = /^(at|in|on|to|a|an|the|for|with|of|from|about|into|by|my|your|his|her|our|their|this|that|not|really|so|very|too|kind|little)$/i;
+  const safeCut = (ws, cut) => { while (cut > 1 && GLUE.test(String(ws[cut - 1] || "").replace(/[^A-Za-z']/g, ""))) cut--; return cut; };
   // 2) 첫 덩어리가 5단어 이상으로 길면 [주어+조동사/뼈대(2~3단어)] + [나머지 동작/대상]으로 깔끔히 분리
   const expanded = [];
   for (let ci = 0; ci < raw.length; ci++) {
@@ -5083,9 +5098,10 @@ function splitEnChunks(sent) {
       let cut = 2;
       if (/^(to|a|an|the|not)$/i.test(ws[2]?.replace(/[^A-Za-z']/g, ""))) cut = 3;
       else if (/^(can|could|would|do|does|did|are|is|how|what|where|when)$/i.test(ws[0]?.replace(/[^A-Za-z']/g, "")) && ws.length >= 5) cut = 2;
+      cut = safeCut(ws, cut);
       expanded.push(ws.slice(0, cut).join(" "), ws.slice(cut).join(" "));
     } else if (ws.length >= 6) {
-      const mid = Math.ceil(ws.length / 2);
+      const mid = safeCut(ws, Math.ceil(ws.length / 2));
       expanded.push(ws.slice(0, mid).join(" "), ws.slice(mid).join(" "));
     } else {
       expanded.push(raw[ci]);
@@ -5104,7 +5120,7 @@ function splitEnChunks(sent) {
     merged[merged.length - 1] += " " + last;
   }
   if (merged.length === 1 && words.length >= 4) {
-    const mid = Math.ceil(words.length / 2);
+    const mid = safeCut(words, Math.ceil(words.length / 2));
     return [words.slice(0, mid).join(" "), words.slice(mid).join(" ")];
   }
   return merged;
@@ -5329,7 +5345,9 @@ function stepPattern(body) {
 
   // 1화면 집중 패턴 연습 카드 (영어 입문·기초 전용: 🧱 어순 조립 / ❄️ 눈덩이 꼬리 잇기 / 🎙 통문장)
   const enFnd = isEnFoundation();
-  const enChunks = enFnd ? splitEnChunks(cur.ja) : [];
+  // 조각은 문형 수업이 뜻 덩어리로 나눠 둔 것을 먼저 쓰고(자리 이름표 = 그 조각의 한국어), 없을 때만 기계로 자름
+  const enParts = enFnd ? enPartsOf(cur.ja) : null;
+  const enChunks = enFnd ? (enParts ? enParts.map((x) => x.en) : splitEnChunks(cur.ja)) : [];
   const hasEnTools = enFnd && enChunks.length >= 2;
   const patMode = hasEnTools ? (getPref("enPatMode", "chunk") || "chunk") : "full";
   let activeSpeakText = cur.ja;
@@ -5403,7 +5421,10 @@ function stepPattern(body) {
     onclick: () => { stopSpeak(); stopMyAudio(); if (rec) { try { rec.abort(); } catch {} } setPref("enPatMode", mk); renderCourse(); },
   }, lb))) : null;
 
-  const ROLE_TAGS = ["🔵 누가·시작", "🟢 핵심 동작", "🟠 대상·내용", "⚪ 꼬리·상황"];
+  // 자리 이름표: 예전에는 자리 차례대로 「누가·시작 / 핵심 동작 …」을 붙여서 조각의 실제 내용과 안 맞았음(사용자 지적 12/2)
+  // → 그 자리에 올 조각의 한국어 뜻(나는 / 집에 있어요 / 지금). 뜻을 모르면 차례만 적음
+  const slotTag = (si) => enParts?.[si]?.ko || `${si + 1}번째 자리`;
+  const hasSlotKo = !!enParts?.every((x) => x.ko);
   let centerBody = [
     sentBox,
     enFnd && cur.reading ? el("div", { class: "en-sound-tip" }, `👂 ${cur.reading}`) : null,
@@ -5422,13 +5443,13 @@ function stepPattern(body) {
     if (shuffled.length >= 2 && shuffled.every((v, i) => v === i)) [shuffled[0], shuffled[1]] = [shuffled[1], shuffled[0]];
     const trayEl = el("div", { class: "en-ord-tray" });
     const bankEl = el("div", { class: "en-ord-bank" });
-    const msgEl = el("div", { class: "en-ord-msg" }, "영어 어순대로 덩어리를 톡톡 눌러 조립해 보세요!");
+    const msgEl = el("div", { class: "en-ord-msg" }, hasSlotKo ? "한국어 자리마다 맞는 영어 조각을 차례로 눌러 보세요." : "영어 어순대로 덩어리를 톡톡 눌러 조립해 보세요!");
     const drawBuilder = () => {
       const doneBuild = picked.length === enChunks.length;
       trayEl.replaceChildren(...enChunks.map((_, si) => {
         const val = picked[si];
         return el("span", { class: `en-ord-slot r${si % 4}` + (val != null ? " filled" : ""), lang: val != null ? "en" : "ko" },
-          val != null ? enChunks[val] : ROLE_TAGS[si % 4]);
+          val != null ? enChunks[val] : slotTag(si));
       }));
       if (doneBuild) {
         bankEl.replaceChildren(
@@ -5453,12 +5474,12 @@ function stepPattern(body) {
                 msgEl.textContent = enFnd && cur.reading ? `👂 연음: ${cur.reading}` : "완벽한 영어 어순이에요!";
                 setTimeout(() => speak(cur.ja, { slow: true }), 420);
               } else {
-                msgEl.textContent = `좋아요! 다음은 [${ROLE_TAGS[picked.length % 4]}] 덩어리를 골라 보세요`;
+                msgEl.textContent = `좋아요! 다음은 [${slotTag(picked.length)}] 자리예요`;
               }
               drawBuilder();
             } else {
               btn.classList.add("shake");
-              msgEl.textContent = `힌트: 지금 자리는 [${ROLE_TAGS[need % 4]}] — "${enChunks[need].split(" ")[0]}..."로 시작해요!`;
+              msgEl.textContent = `힌트: 지금 자리는 [${slotTag(need)}] — "${enChunks[need].split(" ")[0]}..."로 시작해요!`;
               setTimeout(() => btn.classList.remove("shake"), 380);
             }
           },
@@ -5471,7 +5492,7 @@ function stepPattern(body) {
       el("div", { class: "spk-hint-row", style: "margin:0" },
         el("span", { class: "spk-hint-tag" }, "말할 뜻"),
         el("span", {}, cur.ko)),
-      ordLineEl(enOrdOf(cur.ja)),
+      hasSlotKo ? null : ordLineEl(enOrdOf(cur.ja)), // 자리 이름표가 영어 순서 한국어라 같은 줄을 또 보여 주지 않음
       trayEl,
       msgEl,
       bankEl,
