@@ -3270,7 +3270,7 @@ function mountKaraoke(hostEl, text, { reading = "", keys = [], maskMode = "open"
 }
 
 // 스픽 스타일 실시간 스피킹 드릴 카드 (3단계 가림 + 실시간 파란 카라오케 + 시안 일치 클린 레이아웃 + 녹음 취소/재시도)
-function speakDrillCard({ target, reading = "", ko = "", stageLabel = "", maskMode = "open", keys = [], forceBlank = "", limit = 5, onDone, autoPlayAudio = false, showAvatar = true, onMicStart = null, onPeekHint = null, cleanStage = false, onPrev = null, onSkip = null, canPrev = false, passCheck = null, autoMic = false }) {
+function speakDrillCard({ target, reading = "", ko = "", stageLabel = "", maskMode = "open", keys = [], forceBlank = "", limit = 5, onDone, autoPlayAudio = false, showAvatar = true, onMicStart = null, onPeekHint = null, cleanStage = false, onPrev = null, onSkip = null, canPrev = false, passCheck = null, autoMic = false, koOrder = "" }) {
   const sentHost = el("div");
   const kar = mountKaraoke(sentHost, target, { reading, keys, maskMode, forceBlank });
   const pill = el("span", { class: "spk-pill" }, "🎤 눌러서 말하기");
@@ -3404,11 +3404,12 @@ function speakDrillCard({ target, reading = "", ko = "", stageLabel = "", maskMo
     const blindNote = el("div", { class: "spkc-blind-note" }, "힌트가 필요하면 오른쪽 💡를 눌러 보세요");
     const blindSub = el("div", { class: "spkc-blind-sub" }, "⚡ 뜻만 보고 통으로 말해 보세요!");
     const blindKo = el("div", { class: "spkc-blind-ko" }, ko || "");
-    const blindStage = el("div", { class: "spkc-blind-box" }, blindSub, blindKo, blindNote);
+    const blindStage = el("div", { class: "spkc-blind-box" }, blindSub, blindKo, ordLineEl(koOrder), blindNote);
     const openStage = el("div", { class: "spkc-open-box" },
       sentHost,
       maskMode === "open" && reading ? el("div", { class: "spk-reading" }, LANG === "en" ? `👂 ${reading}` : reading) : null,
-      ko ? el("div", { class: "spk-hint-row", style: "margin-top:8px" }, el("span", { class: "spk-hint-tag" }, "Hint"), el("span", {}, ko)) : null);
+      ko ? el("div", { class: "spk-hint-row", style: "margin-top:8px" }, el("span", { class: "spk-hint-tag" }, "Hint"), el("span", {}, ko)) : null,
+      ordLineEl(koOrder));
     if (isBlind) openStage.hidden = true;
     let blindHintStep = 0;
     let blindFlashTimer = null;
@@ -3656,7 +3657,7 @@ function renderDay(root) {
 let CR_EN_LEC_FETCHED_KEY = "";
 function prefetchEnCheatSheet() {
   if (LANG !== "en" || !CR?.pkg || CR.pkg.test || CR_LEC_LOADING) return;
-  if (Number(CR.pkg.lecture?.v || 0) >= 6 && CR.pkg.lecture?.lesson) return;
+  if (Number(CR.pkg.lecture?.v || 0) >= 7 && CR.pkg.lecture?.lesson) return;
   const fetchKey = `${CR.key}:${CR.day}`;
   if (CR_EN_LEC_FETCHED_KEY === fetchKey) return;
   CR_EN_LEC_FETCHED_KEY = fetchKey;
@@ -3717,7 +3718,7 @@ function stepEnLesson(body) {
   clearTimeout(CR_LES_TIMER);
   body.className = "";
   // 폰에 남아 있는 예전 판(v5 미만: 그날 익힌 말 밖의 낱말도 씀, 낱말 도움 없음)은 쓰지 않고 새로 받음
-  const L = Number(CR.pkg.lecture?.v || 0) >= 6 ? CR.pkg.lecture?.lesson : null;
+  const L = Number(CR.pkg.lecture?.v || 0) >= 7 ? CR.pkg.lecture?.lesson : null;
   // 수업 화면은 화면 높이를 꽉 채워 고정: 머리(문형) · 할 일 한 줄 · 카드(남는 높이 전부) · 이전/건너뛰기. 어느 화면에서도 단추 자리가 같음
   if (L) body.className = "step-fill-body les-fill";
   if (!L) {
@@ -3894,6 +3895,7 @@ function stepEnLesson(body) {
   const micCard = speakDrillCard({
     target: sc.en,
     ko: sc.ko,
+    koOrder: enOrdOf(sc.en),
     maskMode: mode,
     keys: sc.keys || (sc.blank ? [sc.blank] : []),
     forceBlank: sc.blank || "",
@@ -5032,6 +5034,21 @@ function stepEnPrepDrill(body) {
 function isEnFoundation() {
   return LANG === "en" && ["intro", "basic"].includes(CR?.key || S?.course?.key || "");
 }
+// 영어 순서로 끊은 한국어(입문·기초반): 「나는 / 피곤해요 / 오늘」. 자연스러운 한국어(오늘 피곤해요)와 영어 사이의 계단.
+// 문장에 딸려 온 것(own)이 있으면 그것, 없으면 문형 수업이 만들어 둔 목록(lesson.ords)에서 찾음
+const normOrd = (t) => String(t || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+function enOrdOf(sentence, own = "") {
+  if (!isEnFoundation()) return "";
+  if (own && own.includes("/")) return own;
+  const key = normOrd(sentence);
+  if (!key) return "";
+  return (CR?.pkg?.lecture?.lesson?.ords || []).find((x) => normOrd(x.en) === key)?.ord || "";
+}
+function ordLineEl(ord) {
+  const parts = String(ord || "").split("/").map((x) => x.trim()).filter(Boolean);
+  if (parts.length < 2) return null;
+  return el("div", { class: "spkc-ord" }, el("span", { class: "spkc-ord-tag" }, "영어 순서"), parts.map((x, k) => [k ? el("i", {}, "→") : null, el("b", {}, x)]));
+}
 
 function splitEnChunks(sent) {
   const clean = String(sent || "").trim().replace(/\s+/g, " ");
@@ -5393,6 +5410,7 @@ function stepPattern(body) {
     el("div", { class: "spk-hint-row", style: "margin:0" },
       el("span", { class: "spk-hint-tag" }, "뜻"),
       el("span", {}, cur.ko)),
+    ordLineEl(enOrdOf(cur.ja)),
     pronSlot,
   ];
 
@@ -5453,6 +5471,7 @@ function stepPattern(body) {
       el("div", { class: "spk-hint-row", style: "margin:0" },
         el("span", { class: "spk-hint-tag" }, "말할 뜻"),
         el("span", {}, cur.ko)),
+      ordLineEl(enOrdOf(cur.ja)),
       trayEl,
       msgEl,
       bankEl,
@@ -5503,6 +5522,7 @@ function stepPattern(body) {
       el("div", { class: "spk-hint-row", style: "margin:0" },
         el("span", { class: "spk-hint-tag" }, "뜻"),
         el("span", {}, cur.ko)),
+      ordLineEl(enOrdOf(cur.ja)),
       tierHost,
       pronSlot,
     ];
@@ -5859,6 +5879,7 @@ function stepCourseBlitz(body) {
       target: it.ja,
       reading: it.reading || "",
       ko: it.ko,
+      koOrder: enOrdOf(it.ja, it.ord),
       stageLabel,
       maskMode: resolvedMask,
       keys: patKeys,
@@ -9146,6 +9167,7 @@ function comboRun(root) {
       target: it.ja,
       reading: it.reading || "",
       ko: it.ko,
+      koOrder: enOrdOf(it.ja, it.ord),
       stageLabel,
       maskMode: resolvedMask,
       keys,
