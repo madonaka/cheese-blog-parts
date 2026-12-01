@@ -3656,7 +3656,7 @@ function renderDay(root) {
 let CR_EN_LEC_FETCHED_KEY = "";
 function prefetchEnCheatSheet() {
   if (LANG !== "en" || !CR?.pkg || CR.pkg.test || CR_LEC_LOADING) return;
-  if (Number(CR.pkg.lecture?.v || 0) >= 5 && CR.pkg.lecture?.lesson) return;
+  if (Number(CR.pkg.lecture?.v || 0) >= 6 && CR.pkg.lecture?.lesson) return;
   const fetchKey = `${CR.key}:${CR.day}`;
   if (CR_EN_LEC_FETCHED_KEY === fetchKey) return;
   CR_EN_LEC_FETCHED_KEY = fetchKey;
@@ -3717,7 +3717,7 @@ function stepEnLesson(body) {
   clearTimeout(CR_LES_TIMER);
   body.className = "";
   // 폰에 남아 있는 예전 판(v5 미만: 그날 익힌 말 밖의 낱말도 씀, 낱말 도움 없음)은 쓰지 않고 새로 받음
-  const L = Number(CR.pkg.lecture?.v || 0) >= 5 ? CR.pkg.lecture?.lesson : null;
+  const L = Number(CR.pkg.lecture?.v || 0) >= 6 ? CR.pkg.lecture?.lesson : null;
   // 수업 화면은 화면 높이를 꽉 채워 고정: 머리(문형) · 할 일 한 줄 · 카드(남는 높이 전부) · 이전/건너뛰기. 어느 화면에서도 단추 자리가 같음
   if (L) body.className = "step-fill-body les-fill";
   if (!L) {
@@ -3736,12 +3736,16 @@ function stepEnLesson(body) {
     return;
   }
 
-  // 화면 차례
-  const screens = [{ kind: "say", tag: "오늘의 문형", guide: "문장을 듣고 그대로 따라 말해 보세요.", en: L.core.en, ko: L.core.ko, mode: "open", first: true }];
+  // 화면 차례: 원리(말의 순서 → 빈자리에 들어가는 말) 다음에 말하기
+  const ruleN = ((L.blocks || []).length >= 2 ? 1 : 0) + ((L.slots || []).length ? 1 : 0);
+  const pre = [];
+  if ((L.blocks || []).length >= 2) pre.push({ kind: "rule", part: "order", tag: `원리 ${pre.length + 1}/${ruleN}`, guide: "먼저 말의 순서부터 봐요. 영어는 자리가 정해져 있어요." });
+  if ((L.slots || []).length) pre.push({ kind: "rule", part: "slots", tag: `원리 ${pre.length + 1}/${ruleN}`, guide: "빈자리에는 이런 말이 들어가요. 눌러서 들어 보세요." });
+  const screens = [...pre, { kind: "say", tag: "오늘의 문형", guide: "문장을 듣고 그대로 따라 말해 보세요.", en: L.core.en, ko: L.core.ko, mode: "open", first: true }];
   (L.swaps || []).forEach((x, k) => screens.push({ kind: "say", tag: `바꿔 말하기 ${k + 1}/${L.swaps.length}`,
     guide: x.slot ? `같은 틀에 「${x.slot}」 넣어서 말해 보세요.` : "같은 틀로 말해 보세요.", en: x.en, ko: x.ko, mode: x.slot ? "cloze" : "open", blank: x.slot || "" }));
   (L.ladder || []).forEach((x, k) => screens.push({ kind: "say", tag: `길게 말하기 ${k + 1}/${L.ladder.length}`,
-    guide: k === 0 ? "짧은 문장에서 시작해요. 따라 말해 보세요." : `여기에 「${x.add || "꼬리"}」 붙여서 더 길게 말해 보세요.`, en: x.en, ko: x.ko, mode: "open", keys: x.add ? [x.add] : [], rung: k }));
+    guide: k === 0 ? "짧은 문장에서 시작해요. 따라 말해 보세요." : `여기에 「${x.add || "꼬리"}」 붙여서 더 길게 말해 보세요.`, en: x.en, ko: x.ko, mode: "open", keys: x.add ? [x.add] : [], rung: k, why: x.why_ko || "" }));
   if (L.mistake) screens.push({ kind: "say", tag: "자주 틀리는 곳", guide: "바른 문장으로 말해 보세요.", en: L.mistake.right, ko: "", mode: "open", wrong: L.mistake });
   if (L.check) screens.push({ kind: "say", tag: "확인", guide: "이번엔 영어 없이, 한국어만 보고 말해 보세요.", en: L.check.en, ko: L.check.ko, mode: "blind" });
   if (L.quiz) screens.push({ kind: "quiz", tag: "시험 문제", guide: "빈칸에 들어갈 말을 고르세요. 시험에는 이런 꼴로 나와요.", q: L.quiz });
@@ -3780,6 +3784,40 @@ function stepEnLesson(body) {
         el("button", { class: "secondary", onclick: () => go(0) }, "처음부터 다시"),
         // 더 하고 싶을 때: 같은 문형, 새 문장으로 수업을 다시 만듦(5초쯤)
         el("button", { class: "secondary", onclick: () => { clearTimeout(CR_LES_TIMER); stopSpeak(); CR.lesI = 0; CR.lesOk = {}; CR.lesRetry = false; CR.pkg.lecture = null; saveCR(); fetchEnLesson(true); renderCourse(); } }, "🔄 새 문장으로 한 번 더")));
+    return;
+  }
+
+  // 원리 화면: 읽고 넘기는 화면 둘. 카드와 「다음」 단추 자리는 다른 화면과 같음
+  if (sc.kind === "rule") {
+    const sentence = (L.blocks || []).map((b) => b.en).join(" ");
+    let inner;
+    if (sc.part === "order") {
+      const sp = el("button", { type: "button", class: "tool" }, "🔊 들어 보기"); sp.onclick = () => speak(sentence, { btn: sp });
+      inner = [
+        el("div", { class: "rule-blocks" }, L.blocks.map((b, k) => [k ? el("i", { class: "rule-arrow" }, "→") : null,
+          el("div", { class: "rule-block c" + (k % 4) }, el("b", { lang: "en" }, b.en), el("span", {}, b.role_ko))])),
+        el("div", { class: "spk-compare", style: "margin-top:10px" }, sp),
+        L.blocks_ko ? el("div", { class: "rule-ko" }, el("span", {}, "한국어"), el("b", {}, L.blocks_ko)) : null,
+        L.order_ko ? el("div", { class: "rule-text" }, L.order_ko) : null,
+      ];
+      setTimeout(() => { if (onLesson()) speak(sentence, { btn: sp }); }, 350);
+    } else {
+      inner = [
+        el("div", { class: "rule-formula" }, L.formula),
+        el("div", { class: "rule-groups" }, L.slots.map((g, k) => el("div", { class: "rule-group" },
+          el("div", { class: "rule-group-head" }, el("b", { class: "c" + (k % 4) }, g.name_ko), el("span", {}, g.hint_ko || "")),
+          el("div", { class: "les-bank", style: "justify-content:flex-start" }, g.items.map((x) => {
+            const b = el("button", { type: "button", class: "les-bank-chip" }, el("b", {}, x.en), el("span", {}, x.ko));
+            b.onclick = () => speak(x.en, { btn: b });
+            return b;
+          }))))),
+      ];
+    }
+    put(body, head, guide,
+      el("div", { class: "card les-quiz les-rule" },
+        el("div", { class: "les-quiz-scroll" }, el("div", { class: "rule-body" }, inner)),
+        el("button", { type: "button", class: "primary", onclick: () => go(i + 1) }, screens[i + 1]?.kind === "rule" ? "다음 ▶" : "알겠어요, 말해 볼게요 ▶")),
+      nav);
     return;
   }
 
@@ -3838,10 +3876,13 @@ function stepEnLesson(body) {
   const topSlot = () => {
     const xs = [];
     const chip = (tag, en) => el("div", { class: "vb-word-chip" }, el("span", { class: "vbw-tag" }, tag), el("b", {}, en), koOf(en) ? el("span", { class: "vbw-m" }, koOf(en)) : null);
+    // 넣을 말이 어느 갈래(상태·기분·장소…)인지도 같이 알려 줌
+    const groupOf = (en) => (L.slots || []).find((g) => g.items.some((x) => x.en.toLowerCase() === String(en || "").trim().toLowerCase()))?.name_ko || "";
     if (sc.first && L.when_ko) xs.push(el("div", { class: "les-when" }, L.when_ko));
-    if (sc.blank) xs.push(chip("넣을 말", sc.blank));
+    if (sc.blank) xs.push(chip(groupOf(sc.blank) ? `넣을 말 · ${groupOf(sc.blank)}` : "넣을 말", sc.blank));
     if (sc.rung > 0) xs.push(el("div", { class: "les-rungs" }, L.ladder.slice(0, sc.rung).map((x) => el("div", {}, "✓ " + x.en))));
     if (sc.rung > 0 && sc.keys?.[0]) xs.push(chip("붙일 말", sc.keys[0]));
+    if (sc.rung > 0 && sc.why) xs.push(el("div", { class: "les-why-line" }, "💡 " + sc.why));
     if (sc.mode === "blind") {
       const ws = wordsIn(sc.en);
       if (ws.length) xs.push(el("div", { class: "les-bank" }, el("span", { class: "les-bank-tag" }, "쓸 말"), ws.map((w) => el("span", { class: "les-bank-chip" }, el("b", {}, w.en), el("span", {}, w.ko)))));
@@ -5242,8 +5283,16 @@ function stepPattern(body) {
 
   // 상단 1줄 컴팩트 문형 공식 바 (필요할 때만 탭해서 해설 펼치기 — 세로 공간 100px 절약!)
   let expOpen = false;
-  const expBox = p.explain_ko ? el("div", { class: "pat-slim-exp", hidden: true }, p.explain_ko) : null;
-  const expArr = p.explain_ko ? el("span", { class: "pat-slim-arr" }, "▾") : null;
+  // 영어: 문형 수업에서 배운 원리(말의 순서 한 줄)를 문형 줄 아래에 늘 보여 주고, 펼치면 빈자리에 들어가는 말의 갈래까지
+  const LR = LANG === "en" ? CR.pkg.lecture?.lesson : null;
+  const ruleLine = LR?.order_ko ? el("div", { class: "pat-slim-rule" }, "💡 " + LR.order_ko) : null;
+  const expInner = [
+    (LR?.slots || []).map((g) => el("div", { class: "pat-exp-slot" }, el("b", {}, g.name_ko), el("span", {}, `${g.items.map((x) => x.en).join(", ")}${g.hint_ko ? " · " + g.hint_ko : ""}`))),
+    p.explain_ko ? el("div", {}, p.explain_ko) : null,
+  ];
+  const hasExp = !!p.explain_ko || !!(LR?.slots || []).length;
+  const expBox = hasExp ? el("div", { class: "pat-slim-exp", hidden: true }, expInner) : null;
+  const expArr = hasExp ? el("span", { class: "pat-slim-arr" }, "▾") : null;
   const slimFormula = el("div", { class: "pat-slim-wrap" },
     el("button", {
       type: "button",
@@ -5258,6 +5307,7 @@ function stepPattern(body) {
       el("span", { class: "pat-slim-form", lang: LANG }, `🧩 ${p.form}`),
       el("span", { class: "pat-slim-mean" }, p.meaning_ko || ""),
       expArr),
+    ruleLine,
     expBox);
 
   // 1화면 집중 패턴 연습 카드 (영어 입문·기초 전용: 🧱 어순 조립 / ❄️ 눈덩이 꼬리 잇기 / 🎙 통문장)
