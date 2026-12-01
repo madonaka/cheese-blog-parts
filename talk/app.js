@@ -6738,7 +6738,7 @@ async function stepDone(body) {
 
 // ---------- 긴 글 읽기 ----------
 const UNIT = LANG === "en" ? "단어" : "자";
-let R = { genre: "random", pace: 0, phase: "idle", reading: null, t0: 0, elapsed: 0, timer: null, answers: [], result: null, loading: false };
+let R = { genre: "random", topic: "", pace: 0, phase: "idle", reading: null, t0: 0, elapsed: 0, timer: null, answers: [], result: null, loading: false };
 function fmtTime(sec) { return `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, "0")}`; }
 // ---------- 듣기·읽기 탭: 🎧 듣기 / 📖 읽기 ----------
 let RM = localStorage.getItem("readMode") || "listen";
@@ -6912,11 +6912,12 @@ function renderListen(root) {
         try { const r = await api("/api/listen/more", { method: "POST", body: JSON.stringify({ genre: g.key, shown: all.map((x) => x.name) }) }); LS.more[g.key] = [...r.items, ...extra]; } catch (e) { toast(e.message); }
         LS.moreLoading = false; renderRead();
       } }, LS.moreLoading ? "만드는 중…" : "🔄 다른 상황 더");
-      const own = el("input", { class: "paste-title", placeholder: "직접 적기: 예) 동물병원 접수 창구, 이삿짐센터 견적 전화", value: LS.custom || "" });
+      const own = el("input", { class: "paste-title", placeholder: "직접 적기: 예) 동물병원 접수 창구, 성우 ○○ 인터뷰", value: LS.custom || "" });
       own.addEventListener("input", () => { LS.custom = own.value; LS.sub = own.value.trim() ? "custom" : "random"; document.querySelectorAll("#view-read .sub-chips .chip").forEach((c) => c.classList.toggle("on", c.dataset.k === LS.sub)); });
       return [el("div", { class: "h" }, `${g.name}: 장소·상황 (AI가 얼마든지 더 만들어요)`),
         el("div", { class: "chips sub-chips" }, [{ key: "random", name: "아무거나(AI가 새로)" }, ...all].map((sb) => el("button", { class: "chip" + (LS.sub === sb.key ? " on" : ""), "data-k": sb.key, title: sb.hint || "", onclick: () => { LS.sub = sb.key; LS.custom = ""; renderRead(); } }, sb.name)), moreB),
         own,
+        el("div", { class: "level-desc" }, "실제 사람·작품·사건을 적으면 웹에서 사실을 찾아보고 만들어요. 뉴스도 실제 최근 소식으로 만들어요."),
         picked ? el("div", { class: "level-desc" }, picked.hint || "") : null];
     })(),
     el("div", { class: "h" }, "길이"),
@@ -6930,8 +6931,21 @@ function renderListen(root) {
           el("button", { class: "primary", onclick: () => { LS.phase = "play"; LS.plays = 0; LS.answers = []; LS.revealed = new Set(); renderRead(); } }, `이어서 듣기: ${LS.item.title_ko}`),
           el("button", { class: "ghost", disabled: LS.loading, onclick: fetchListening }, LS.loading ? "새로 만드는 중…" : "위에서 고른 대로 새로 만들기"),
           el("div", { class: "hint-line" }, `지난번에 만들어 두고 아직 안 푼 듣기예요 (${LS.item.genreName || ""}). 새로 만들어도 아래 「만들어 둔 듣기」에 남아요.`))
-      : el("button", { class: "primary", disabled: LS.loading, onclick: fetchListening }, LS.loading ? `들을 거리를 만드는 중… (${{ short: "15초", mid: "30초", long: "1분", xl: "1~2분" }[LS.length] || "15초"}쯤)` : "새 듣기 받기"),
+      : el("button", { class: "primary", disabled: LS.loading, onclick: fetchListening }, LS.loading ? (listenNeedsFacts() ? "사실을 찾아보고 만드는 중… (1분쯤)" : `들을 거리를 만드는 중… (${{ short: "15초", mid: "30초", long: "1분", xl: "1~2분" }[LS.length] || "15초"}쯤)`) : "새 듣기 받기"),
     libList());
+}
+// 직접 적은 주제와 뉴스·화제는 서버가 먼저 웹에서 사실을 찾아봄(시간이 더 걸림)
+function listenNeedsFacts() {
+  return (LS.sub === "custom" && !!LS.custom.trim()) || LS.genre === "news" || LS.sub === "요즘 화제";
+}
+// 실제 자료로 만든 글·대본에 붙는 표시와 출처
+function factNote(x) {
+  return x?.grounded ? el("div", { class: "fact-note" }, "🔎 실제 자료를 찾아보고 만들었어요. 문장은 공부용으로 새로 쓴 것이라 실제 발언 그대로는 아니에요.") : null;
+}
+function factSources(x) {
+  if (!x?.grounded || !x.sources?.length) return null;
+  return [el("div", { class: "h" }, "확인한 자료"),
+    el("div", { class: "card fact-src" }, x.sources.map((s) => el("a", { href: s.url, target: "_blank", rel: "noopener noreferrer" }, s.title || s.url)))];
 }
 // 만들어 둔 듣기: 눌러서 다시 듣고 다시 풀기
 const LEN_NAME = { short: "1분", mid: "3분", long: "5분", xl: "10분" };
@@ -6969,7 +6983,7 @@ async function fetchListening() {
   LS.loading = true; renderRead();
   try {
     const r = await api("/api/listen/new", { method: "POST", body: JSON.stringify({ level: pick.level, genre: LS.genre, length: LS.length, sub: LS.sub,
-      custom: LS.sub === "custom" && LS.custom.trim() ? { name: LS.custom.trim(), hint: "" } : (LS.more[LS.genre] || []).find((x) => x.key === LS.sub) || null }) });
+      custom: LS.sub === "custom" && LS.custom.trim() ? { name: LS.custom.trim(), hint: "", typed: true } : (LS.more[LS.genre] || []).find((x) => x.key === LS.sub) || null }) });
     LS.item = r.listening; S.listening = r.listening; LS.phase = "play"; LS.plays = 0; LS.answers = []; LS.revealed = new Set(); if (r.listenLib) S.listenLib = r.listenLib;
   } catch (e) { toast(e.message); }
   LS.loading = false;
@@ -7008,6 +7022,7 @@ function listenPlay(root) {
   put(root, rmSwitch(),
     el("div", { class: "read-head" }, el("div", {}, el("span", { class: "rd-genre" }, `${x.genreName} · ${x.level}단계`), el("h2", {}, x.title_ko))),
     el("div", { class: "task", style: "margin-left:0" }, "상황: " + x.situation_ko),
+    factNote(x),
     el("div", { class: "row-btns" }, playB, stopB), prog,
     el("div", { class: "card ls-box" }, el("div", { class: "note", style: "margin-bottom:6px" }, "자막은 가려져 있어요. 정 모르겠으면 줄을 눌러 보세요."), rows),
     !quiz ? el("button", { class: "primary", disabled: false, onclick: () => { if (!LS.plays) { toast("먼저 한 번 들어 보세요"); return; } stopLines(); LS.phase = "quiz"; renderRead(); } }, "다 들었어요 → 문제 풀기") : null,
@@ -7050,6 +7065,7 @@ function listenResult(root) {
     el("div", { class: "h" }, "대본 (줄마다 🔊 다시 듣기 · 🎙 따라 말하기 · ☆ 저장)"),
     allB, el("div", { class: "card ls-box" }, rows),
     el("div", { class: "h" }, "들을 때 막힐 만한 말"), el("div", { class: "hard" }, (R2.vocab || []).map(hardEl)),
+    factSources(x),
     el("button", { class: "primary", style: "margin-top:12px", onclick: () => { stopLines(); LS.phase = "idle"; LS.item = null; LS.result = null; renderRead(); } }, "다음 듣기"));
 }
 
@@ -7077,6 +7093,11 @@ function renderRead() {
     el("div", { class: "h" }, "장르"),
     el("div", { class: "chips" }, [{ key: "random", name: "아무거나" }, ...M.READ_GENRES].map((g) =>
       el("button", { class: "chip" + (R.genre === g.key ? " on" : ""), onclick: () => { R.genre = g.key; renderRead(); } }, g.name))),
+    (() => {
+      const own = el("input", { class: "paste-title", placeholder: LANG === "en" ? "주제 직접 적기: 예) Taylor Swift" : "주제 직접 적기: 예) 오타니 쇼헤이", value: R.topic || "" });
+      own.addEventListener("input", () => { R.topic = own.value; });
+      return [own, el("div", { class: "level-desc" }, "안 적어도 돼요. 실제 사람·작품·사건을 적으면 웹에서 사실을 찾아보고 써요. " + (LANG === "en" ? "기사는 안 적어도 실제 소식으로 만들어요." : "뉴스 기사와 제도 설명은 안 적어도 실제 내용으로 만들어요."))];
+    })(),
     el("div", { class: "h" }, "단계 (홈과 같음)"),
     el("div", { class: "levels" }, M.LEVELS.map((l) => el("button", { class: pick.level === l.n ? "on" : "", onclick: () => { setLevel(l.n); renderRead(); } }, l.n))),
     el("div", { class: "level-desc" }, `본문 약 ${M.READ_LEN[pick.level - 1]}${UNIT}`),
@@ -7091,16 +7112,19 @@ function renderRead() {
           el("button", { class: "primary", onclick: beginReading }, `이어서 읽기: ${R.reading.title_ja || ""} (${R.reading.chars}${UNIT})`),
           el("button", { class: "ghost", disabled: R.loading, onclick: fetchReading }, R.loading ? "새로 만드는 중…" : "위에서 고른 대로 새 글 만들기"),
           el("div", { class: "hint-line" }, "지난번에 만들어 두고 아직 안 읽은 글이에요. 새로 만들면 이건 사라져요."))
-      : el("button", { class: "primary", disabled: R.loading, onclick: fetchReading }, R.loading ? "글을 만드는 중… (20초쯤)" : "새 글 받기"),
+      : el("button", { class: "primary", disabled: R.loading, onclick: fetchReading }, R.loading ? (readNeedsFacts() ? "사실을 찾아보고 쓰는 중… (1분쯤)" : "글을 만드는 중… (20초쯤)") : "새 글 받기"),
     last.length ? [el("div", { class: "h" }, "최근 기록"), el("div", { class: "rec-list" }, last.map((r) =>
       el("div", { class: "rec" }, el("div", { class: `stamp sm g-${r.acc >= 1 ? "S" : r.acc >= 0.8 ? "A" : r.acc >= 0.6 ? "B" : "C"}` }, `${r.correct}`),
         el("div", { class: "mid" }, el("b", { lang: LANG }, r.title), el("span", {}, `${r.date} · ${r.genreName} · ${r.chars}${UNIT} · ${fmtTime(r.seconds)}${r.pace === "aloud" ? " · 소리 내어" : r.pace ? " · 페이스" : ""}`)),
         el("div", { class: "sc" }, `${r.cpm}${UNIT}/분`))))] : null);
 }
+function readNeedsFacts() {
+  return !!(R.topic || "").trim() || ["news", "article", "explain"].includes(R.genre);
+}
 async function fetchReading() {
   R.loading = true; renderRead();
   try {
-    const r = await api("/api/read/new", { method: "POST", body: JSON.stringify({ level: pick.level, genre: R.genre }) });
+    const r = await api("/api/read/new", { method: "POST", body: JSON.stringify({ level: pick.level, genre: R.genre, topic: (R.topic || "").trim() }) });
     R.reading = r.reading; S.reading = r.reading; R.phase = "ready";
   } catch (e) { toast(e.message); }
   R.loading = false;
@@ -7487,6 +7511,7 @@ function renderReadResult(root) {
     el("div", { class: "h" }, "본문의 어려운 말"),
     el("div", { class: "hard" }, vocab.map(hardEl)),
     el("details", { class: "card" }, el("summary", {}, "본문 다시 보기"), el("div", { class: "read-text", lang: LANG }, r.text_ja.split(/\n{2,}/).map((p) => el("p", {}, p)))),
+    factNote(r), factSources(r),
     el("button", { class: "primary", onclick: () => { R.phase = "idle"; R.reading = null; R.result = null; renderRead(); } }, "다음 글"));
 }
 
