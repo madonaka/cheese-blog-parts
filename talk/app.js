@@ -3000,7 +3000,8 @@ function mountKaraoke(hostEl, text, { reading = "", keys = [], maskMode = "open"
       enTargetWords = wIdx.map((i) => pieces[i].norm);
 
       const markPhrase = (phrase, asBlank) => {
-        const pw = normEnTokens(phrase);
+        // 문장 쪽과 같은 방식으로 낱말을 나눠 견줌(예전에는 I'm 이 들어간 말이 안 맞아 엉뚱한 낱말이 빈칸이 됐음)
+        const pw = (String(phrase || "").match(/[A-Za-z0-9'’-]+/g) || []).filter((raw) => /[A-Za-z0-9]/.test(raw)).map((raw) => normEnTokens(raw)[0] || raw.toLowerCase());
         if (!pw.length || pw.length > wIdx.length) return false;
         for (let a = 0; a <= wIdx.length - pw.length; a++) {
           let ok = true;
@@ -3017,6 +3018,8 @@ function mountKaraoke(hostEl, text, { reading = "", keys = [], maskMode = "open"
       };
       // 1) 핵심 패턴 강조
       for (const k of keys) markPhrase(k, false);
+      // 가림 모드: 낱말을 전부 하나씩 가림(말한 낱말만 나타남)
+      if (curMode === "cover") for (const i of wIdx) pieces[i].isBlank = true;
       // 2) 빈칸 모드일 때 빈칸 선정
       if (curMode === "cloze") {
         let blanked = false;
@@ -3074,6 +3077,7 @@ function mountKaraoke(hostEl, text, { reading = "", keys = [], maskMode = "open"
     });
     jaStr = pieces.map((p) => p.ja).join("");
     kanaStr = pieces.map((p) => p.kana).join("");
+    if (curMode === "cover") pieces.forEach((p) => { if (p.isWord) p.isBlank = true; });
 
     if (curMode === "cloze" && !pieces.some((p) => p.isBlank)) {
       const cands = pieces.map((p, i) => (p.isWord && !JA_CLOZE_SKIP.test(p.raw) && (/[一-龥ァ-ヶA-Za-z]/.test(p.raw) || p.raw.length >= 3) ? i : -1)).filter((i) => i >= 0);
@@ -3110,7 +3114,7 @@ function mountKaraoke(hostEl, text, { reading = "", keys = [], maskMode = "open"
       }
       // 연속된 빈칸 단어(사이 공백 포함)를 하나의 깔끔한 빈칸 박스로 묶음
       const grp = [p];
-      while (i + 2 < pieces.length && !pieces[i + 1].isWord && /^\s+$/.test(pieces[i + 1].raw) && pieces[i + 2].isBlank) {
+      while (curMode !== "cover" && i + 2 < pieces.length && !pieces[i + 1].isWord && /^\s+$/.test(pieces[i + 1].raw) && pieces[i + 2].isBlank) {
         grp.push(pieces[i + 1], pieces[i + 2]);
         i += 2;
       }
@@ -3211,7 +3215,7 @@ function mountKaraoke(hostEl, text, { reading = "", keys = [], maskMode = "open"
       hostEl.classList.remove("spk-flash");
       curMode = prevMode;
       render();
-      if (curMode === "cloze") {
+      if (curMode === "cloze" || curMode === "cover") {
         blankGroups.forEach((g, idx) => { if (savedRevealed[idx]) openBlank(g); });
       }
     }, ms);
@@ -3270,7 +3274,7 @@ function mountKaraoke(hostEl, text, { reading = "", keys = [], maskMode = "open"
 }
 
 // 스픽 스타일 실시간 스피킹 드릴 카드 (3단계 가림 + 실시간 파란 카라오케 + 시안 일치 클린 레이아웃 + 녹음 취소/재시도)
-function speakDrillCard({ target, reading = "", ko = "", stageLabel = "", maskMode = "open", keys = [], forceBlank = "", limit = 5, onDone, autoPlayAudio = false, showAvatar = true, onMicStart = null, onPeekHint = null, cleanStage = false, onPrev = null, onSkip = null, canPrev = false, passCheck = null, autoMic = false, koOrder = "" }) {
+function speakDrillCard({ target, reading = "", ko = "", stageLabel = "", maskMode = "open", keys = [], forceBlank = "", limit = 5, onDone, autoPlayAudio = false, showAvatar = true, onMicStart = null, onPeekHint = null, cleanStage = false, onPrev = null, onSkip = null, canPrev = false, passCheck = null, autoMic = false, koOrder = "", coverOnSpeak = false }) {
   const sentHost = el("div");
   const kar = mountKaraoke(sentHost, target, { reading, keys, maskMode, forceBlank });
   const pill = el("span", { class: "spk-pill" }, "🎤 눌러서 말하기");
@@ -3291,8 +3295,19 @@ function speakDrillCard({ target, reading = "", ko = "", stageLabel = "", maskMo
   const skipB = el("button", { type: "button", class: "ghost-btn", style: "margin-top:8px;font-size:12.5px" }, "모르겠어요 · 정답 보기");
 
   let t0 = 0, sec = 99, timer = null, doneFired = false, recording = false;
+  // 보고 → 가리고 → 말하기: 문장이 보이는 화면에서도 마이크를 누르면 문장이 가려지고, 말한 낱말만 하나씩 나타남.
+  // 사용자 평(12/2): 「할수록 생각해서 말하는 게 아니라 그냥 글을 읽는 기분이다. 이러면 스스로 입에서 안 나올 것 같다」
+  const canCover = coverOnSpeak && maskMode === "open";
+  let covered = false;
+  const cover = (on) => {
+    if (!canCover || covered === on) return;
+    covered = on;
+    if (on) kar.setMode("cover"); else kar.reset();
+    sentHost.parentElement?.classList.toggle("is-covered", on);
+  };
 
   function cancelRec(msg = "") {
+    cover(false);
     if (rec) { try { rec.abort(); } catch {} }
     recording = false;
     t0 = 0;
@@ -3315,6 +3330,7 @@ function speakDrillCard({ target, reading = "", ko = "", stageLabel = "", maskMo
     bar.style.width = "0%";
     bar.classList.remove("over");
     kar.update("");
+    if (covered) kar.setMode("cover"); // 나타났던 낱말을 다시 가림
     heardEl.textContent = "처음부터 다시 말해 보세요…";
     if (rec.resetText) rec.resetText(target, reading);
     else { cancelRec(); startMic(); }
@@ -3348,7 +3364,8 @@ function speakDrillCard({ target, reading = "", ko = "", stageLabel = "", maskMo
     onMicStart?.();
     pill.textContent = "이제 스피킹 하세요…";
     pill.className = "spk-pill live";
-    heardEl.textContent = "듣고 있어요… (말이 꼬이면 아래 '다시 말하기'를 누르세요)";
+    cover(true);
+    heardEl.textContent = canCover ? "문장을 가렸어요. 떠올려서 말해 보세요 (막히면 💡)" : "듣고 있어요… (말이 꼬이면 아래 '다시 말하기'를 누르세요)";
     if (limit) {
       clearInterval(timer);
       timer = setInterval(() => {
@@ -3380,7 +3397,8 @@ function speakDrillCard({ target, reading = "", ko = "", stageLabel = "", maskMo
         if (!t.trim()) {
           pill.textContent = "🎤 다시 눌러서 말하기";
           pill.className = "spk-pill";
-          heardEl.textContent = "잘 못 들었어요. 다시 말해 보세요.";
+          cover(false);
+          heardEl.textContent = canCover ? "잘 못 들었어요. 문장을 다시 보고 🎤를 눌러 주세요." : "잘 못 들었어요. 다시 말해 보세요.";
           return;
         }
         kar.update(t);
@@ -3419,6 +3437,13 @@ function speakDrillCard({ target, reading = "", ko = "", stageLabel = "", maskMo
       title: "스마트 힌트 (1번: 1초 전체 플래시 · 2번: 빈칸 뼈대 · 3번: 전체 보기)",
       onclick: () => {
         if (maskMode === "open") {
+          // 가려 놓고 말하는 중이면 힌트: 한 번 누르면 1초 보여 주기, 또 누르면 다음 낱말, 또 누르면 전부
+          if (covered) {
+            onPeekHint?.();
+            const kind = kar.peekHint();
+            toast(kind === "flash" ? "⚡ 1초만 보여 드려요" : kind === "word" ? "🧩 다음 낱말을 보여 드려요" : "👀 문장을 보고 말해 보세요");
+            return;
+          }
           speak(target, { slow: true, btn: slowB });
           return;
         }
@@ -3737,17 +3762,24 @@ function stepEnLesson(body) {
     return;
   }
 
+  // 낱말 도움: 문장에 든 말과 뜻. 수업이 준 help → 오늘 단어 → 오늘 표현 차례로 찾음(모르는 말 때문에 문장을 못 만드는 일이 없게)
+  const dict = [...(L.help || []), ...(CR.pkg.words || []).map((w) => ({ en: w.ja, ko: w.meaning_ko })), ...(CR.pkg.expressions || []).map((e) => ({ en: e.ja, ko: e.meaning_ko }))]
+    .filter((x) => x.en && x.ko);
+  const koOf = (en) => dict.find((x) => x.en.toLowerCase() === String(en || "").trim().toLowerCase())?.ko || "";
+  // 말하기 화면은 전부 「떠올려서」 말하게 함: 보이는 문장은 🎤를 누르면 가려지고, 넣을 말·붙일 말은 한국어로만 줌(영어는 1단계에서 익힌 것을 떠올림)
+  const askOf = (en) => (koOf(en) ? `「${koOf(en)}」` : `「${en}」`);
   // 화면 차례: 원리(말의 순서 → 빈자리에 들어가는 말) 다음에 말하기
   const ruleN = ((L.blocks || []).length >= 2 ? 1 : 0) + ((L.slots || []).length ? 1 : 0);
   const pre = [];
   if ((L.blocks || []).length >= 2) pre.push({ kind: "rule", part: "order", tag: `원리 ${pre.length + 1}/${ruleN}`, guide: "먼저 말의 순서부터 봐요. 영어는 자리가 정해져 있어요." });
   if ((L.slots || []).length) pre.push({ kind: "rule", part: "slots", tag: `원리 ${pre.length + 1}/${ruleN}`, guide: "빈자리에는 이런 말이 들어가요. 눌러서 들어 보세요." });
-  const screens = [...pre, { kind: "say", tag: "오늘의 문형", guide: "문장을 듣고 그대로 따라 말해 보세요.", en: L.core.en, ko: L.core.ko, mode: "open", first: true }];
+  const screens = [...pre, { kind: "say", tag: "오늘의 문형", guide: "잘 듣고 눈에 담으세요. 🎤를 누르면 문장이 가려져요. 떠올려서 말해 보세요.", en: L.core.en, ko: L.core.ko, mode: "open", first: true }];
   (L.swaps || []).forEach((x, k) => screens.push({ kind: "say", tag: `바꿔 말하기 ${k + 1}/${L.swaps.length}`,
-    guide: x.slot ? `같은 틀에 「${x.slot}」 넣어서 말해 보세요.` : "같은 틀로 말해 보세요.", en: x.en, ko: x.ko, mode: x.slot ? "cloze" : "open", blank: x.slot || "" }));
+    guide: x.slot ? `빈칸에 ${askOf(x.slot)}에 해당하는 영어를 넣어 말해 보세요.` : "같은 틀로 말해 보세요.", en: x.en, ko: x.ko, mode: x.slot ? "cloze" : "open", blank: x.slot || "" }));
   (L.ladder || []).forEach((x, k) => screens.push({ kind: "say", tag: `길게 말하기 ${k + 1}/${L.ladder.length}`,
-    guide: k === 0 ? "짧은 문장에서 시작해요. 따라 말해 보세요." : `여기에 「${x.add || "꼬리"}」 붙여서 더 길게 말해 보세요.`, en: x.en, ko: x.ko, mode: "open", keys: x.add ? [x.add] : [], rung: k, why: x.why_ko || "" }));
-  if (L.mistake) screens.push({ kind: "say", tag: "자주 틀리는 곳", guide: "바른 문장으로 말해 보세요.", en: L.mistake.right, ko: "", mode: "open", wrong: L.mistake });
+    guide: k === 0 ? "짧은 문장부터. 듣고 나서 🎤를 누르면 가려져요." : x.add ? `${askOf(x.add)}에 해당하는 영어를 앞 문장 뒤에 붙여 말해 보세요.` : "더 길게 말해 보세요.",
+    en: x.en, ko: x.ko, mode: k > 0 && x.add ? "cloze" : "open", blank: k > 0 ? x.add || "" : "", keys: x.add ? [x.add] : [], rung: k, why: x.why_ko || "" }));
+  if (L.mistake) screens.push({ kind: "say", tag: "자주 틀리는 곳", guide: "바른 문장을 눈에 담으세요. 🎤를 누르면 가려져요.", en: L.mistake.right, ko: "", mode: "open", wrong: L.mistake });
   if (L.check) screens.push({ kind: "say", tag: "확인", guide: "이번엔 영어 없이, 한국어만 보고 말해 보세요.", en: L.check.en, ko: L.check.ko, mode: "blind" });
   if (L.quiz) screens.push({ kind: "quiz", tag: "시험 문제", guide: "빈칸에 들어갈 말을 고르세요. 시험에는 이런 꼴로 나와요.", q: L.quiz });
   if (L.listen) screens.push({ kind: "quiz", tag: "듣기 시험", guide: "질문을 듣고 알맞은 대답을 고르세요.", q: L.listen, listen: true });
@@ -3855,10 +3887,6 @@ function stepEnLesson(body) {
     return;
   }
 
-  // 낱말 도움: 문장에 든 말과 뜻. 수업이 준 help → 오늘 단어 → 오늘 표현 차례로 찾음(모르는 말 때문에 문장을 못 만드는 일이 없게)
-  const dict = [...(L.help || []), ...(CR.pkg.words || []).map((w) => ({ en: w.ja, ko: w.meaning_ko })), ...(CR.pkg.expressions || []).map((e) => ({ en: e.ja, ko: e.meaning_ko }))]
-    .filter((x) => x.en && x.ko);
-  const koOf = (en) => dict.find((x) => x.en.toLowerCase() === String(en || "").trim().toLowerCase())?.ko || "";
   // 수업이 준 help 를 먼저 씀(오늘 표현은 「I'm at work」처럼 문장째라 그대로 보여 주면 답이 다 보임). help 에 없을 때만 오늘 단어·표현에서 찾음
   const wordsIn = (sent, src = (L.help || []).filter((x) => x.en && x.ko)) => {
     const low = String(sent || "").toLowerCase(), taken = [], hit = [];
@@ -3874,17 +3902,20 @@ function stepEnLesson(body) {
     return hit.sort((p, q) => p.at - q.at).slice(0, 4);
   };
   // 말하기 화면: 곁들이는 것(언제 쓰는지 · 넣을 말 · 앞 단 문장 · 붙일 말 · 틀린 문장 · 쓸 말)은 카드 안 맨 위에. 마이크 화면과 결과 화면에 똑같이 나옴
-  const topSlot = () => {
+  const topSlot = (reveal = !!CR.lesRetry) => {
     const xs = [];
-    const chip = (tag, en) => el("div", { class: "vb-word-chip" }, el("span", { class: "vbw-tag" }, tag), el("b", {}, en), koOf(en) ? el("span", { class: "vbw-m" }, koOf(en)) : null);
+    // 말하기 전에는 한국어만(영어는 떠올려야 함). 답이 나온 뒤나 「다시 말하기」에서는 영어도 같이
+    const chip = (tag, en) => el("div", { class: "vb-word-chip" }, el("span", { class: "vbw-tag" }, tag),
+      reveal || !koOf(en) ? el("b", {}, en) : null, koOf(en) ? el(reveal ? "span" : "b", reveal ? { class: "vbw-m" } : {}, koOf(en)) : null);
     // 넣을 말이 어느 갈래(상태·기분·장소…)인지도 같이 알려 줌
     const groupOf = (en) => (L.slots || []).find((g) => g.items.some((x) => x.en.toLowerCase() === String(en || "").trim().toLowerCase()))?.name_ko || "";
     if (sc.first && L.when_ko) xs.push(el("div", { class: "les-when" }, L.when_ko));
-    if (sc.blank) xs.push(chip(groupOf(sc.blank) ? `넣을 말 · ${groupOf(sc.blank)}` : "넣을 말", sc.blank));
+    if (sc.blank && !(sc.rung > 0)) xs.push(chip(groupOf(sc.blank) ? `넣을 말 · ${groupOf(sc.blank)}` : "넣을 말", sc.blank));
     if (sc.rung > 0) xs.push(el("div", { class: "les-rungs" }, L.ladder.slice(0, sc.rung).map((x) => el("div", {}, "✓ " + x.en))));
     if (sc.rung > 0 && sc.keys?.[0]) xs.push(chip("붙일 말", sc.keys[0]));
     if (sc.rung > 0 && sc.why) xs.push(el("div", { class: "les-why-line" }, "💡 " + sc.why));
-    if (sc.mode === "blind") {
+    // 「쓸 말」 칩은 「영어 순서」 줄이 없는 반(초중급 이상)에서만. 입문·기초반은 그 줄이 발판이라 영어 낱말까지 주면 읽기가 됨
+    if (sc.mode === "blind" && !enOrdOf(sc.en)) {
       const ws = wordsIn(sc.en);
       if (ws.length) xs.push(el("div", { class: "les-bank" }, el("span", { class: "les-bank-tag" }, "쓸 말"), ws.map((w) => el("span", { class: "les-bank-chip" }, el("b", {}, w.en), el("span", {}, w.ko)))));
     }
@@ -3896,6 +3927,7 @@ function stepEnLesson(body) {
     target: sc.en,
     ko: sc.ko,
     koOrder: enOrdOf(sc.en),
+    coverOnSpeak: !CR.lesRetry,
     maskMode: mode,
     keys: sc.keys || (sc.blank ? [sc.blank] : []),
     forceBlank: sc.blank || "",
@@ -3921,7 +3953,7 @@ function stepEnLesson(body) {
           ok,
           label: ok ? "✓ 좋아요!" : said ? "다시 확인" : "정답",
           target: sc.en,
-          top: topSlot(),
+          top: topSlot(true),
           main: ok || !said ? sent : pronDiff(sc.en, said, "").node,
           notes: sc.ko ? el("div", { class: "spkc-res-ko" }, sc.ko) : null,
           heard: ok ? "" : said ? "내 말: " + said : "듣고 나서 🎤를 눌러 따라 말해 보세요",
@@ -4987,7 +5019,7 @@ function stepEnPrepDrill(body) {
     el("div", { class: "les-dots" }, P.order.map((_, j) => el("i", { class: j < i ? "ok" : j === i ? "now" : "" }))));
   const guide = el("div", { class: "les-guide" },
     el("span", { class: "les-tag" }, recall ? (P.again ? "막힌 말 한 번 더" : "② 뜻 보고 말하기") : "① 듣고 따라 말하기"),
-    el("p", {}, recall ? "이번엔 뜻만 보고 영어로 말해 보세요." : "소리를 듣고 그대로 따라 말해 보세요."));
+    el("p", {}, recall ? "이번엔 뜻만 보고 영어로 말해 보세요." : "소리를 듣고 눈에 담으세요. 🎤를 누르면 글자가 가려져요."));
   const nav = el("div", { class: "les-nav" },
     el("button", { type: "button", disabled: i === 0 && !(recall && !P.again), onclick: back }, "‹ 이전"),
     toList,
@@ -5000,6 +5032,7 @@ function stepEnPrepDrill(body) {
     limit: 0,
     cleanStage: true,
     autoPlayAudio: mode === "open" && !CR.prepRetry,
+    coverOnSpeak: !CR.prepRetry,
     autoMic: !!CR.prepRetry,
     passCheck: (t) => judgeSpeech(x.en, t, "", 72).ok,
     onDone: (said) => {
@@ -5848,7 +5881,7 @@ function stepCourseBlitz(body) {
   const setTag = it.setNo ? `세트 ${it.setNo}` : (it.tag || "");
   const tagPill = it.tag && /^(단어장|확장|🏷|✨)/.test(it.tag) ? ` · ${it.tag}` : "";
   const stageLabel = ({
-    open: "1단계 · 보고 말하기",
+    open: LANG === "en" ? "1단계 · 보고, 가리고 말하기" : "1단계 · 보고 말하기",
     cloze: "2단계 · 빈칸 채우기",
     blind: "3단계 · ⚡ 백지 통역",
   }[resolvedMask]) + tagPill;
@@ -5901,6 +5934,7 @@ function stepCourseBlitz(body) {
       reading: it.reading || "",
       ko: it.ko,
       koOrder: enOrdOf(it.ja, it.ord),
+      coverOnSpeak: LANG === "en",
       stageLabel,
       maskMode: resolvedMask,
       keys: patKeys,
@@ -8496,6 +8530,7 @@ function reviewRun(root) {
     limit: 0,
     cleanStage: true,
     autoPlayAudio: mode === "open" && !VS.retry,
+    coverOnSpeak: LANG === "en" && !VS.retry,
     autoMic: !!VS.retry,
     canPrev: idx > 0,
     onPrev: () => go(idx - 1),
@@ -9189,6 +9224,7 @@ function comboRun(root) {
       reading: it.reading || "",
       ko: it.ko,
       koOrder: enOrdOf(it.ja, it.ord),
+      coverOnSpeak: LANG === "en",
       stageLabel,
       maskMode: resolvedMask,
       keys,
