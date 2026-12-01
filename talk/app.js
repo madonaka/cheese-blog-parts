@@ -3656,7 +3656,7 @@ function renderDay(root) {
 let CR_EN_LEC_FETCHED_KEY = "";
 function prefetchEnCheatSheet() {
   if (LANG !== "en" || !CR?.pkg || CR.pkg.test || CR_LEC_LOADING) return;
-  if (CR.pkg.lecture?.lesson) return;
+  if (Number(CR.pkg.lecture?.v || 0) >= 5 && CR.pkg.lecture?.lesson) return;
   const fetchKey = `${CR.key}:${CR.day}`;
   if (CR_EN_LEC_FETCHED_KEY === fetchKey) return;
   CR_EN_LEC_FETCHED_KEY = fetchKey;
@@ -3716,7 +3716,8 @@ function fetchEnLesson(force = false) {
 function stepEnLesson(body) {
   clearTimeout(CR_LES_TIMER);
   body.className = "";
-  const L = CR.pkg.lecture?.lesson;
+  // 폰에 남아 있는 예전 판(v5 미만: 그날 익힌 말 밖의 낱말도 씀, 낱말 도움 없음)은 쓰지 않고 새로 받음
+  const L = Number(CR.pkg.lecture?.v || 0) >= 5 ? CR.pkg.lecture?.lesson : null;
   // 수업 화면은 화면 높이를 꽉 채워 고정: 머리(문형) · 할 일 한 줄 · 카드(남는 높이 전부) · 이전/건너뛰기. 어느 화면에서도 단추 자리가 같음
   if (L) body.className = "step-fill-body les-fill";
   if (!L) {
@@ -3810,12 +3811,36 @@ function stepEnLesson(body) {
     return;
   }
 
-  // 말하기 화면: 곁들이는 것(언제 쓰는지 · 넣을 말 · 앞 단 문장 · 틀린 문장)은 카드 안 맨 위에. 마이크 화면과 결과 화면에 똑같이 나옴
+  // 낱말 도움: 문장에 든 말과 뜻. 수업이 준 help → 오늘 단어 → 오늘 표현 차례로 찾음(모르는 말 때문에 문장을 못 만드는 일이 없게)
+  const dict = [...(L.help || []), ...(CR.pkg.words || []).map((w) => ({ en: w.ja, ko: w.meaning_ko })), ...(CR.pkg.expressions || []).map((e) => ({ en: e.ja, ko: e.meaning_ko }))]
+    .filter((x) => x.en && x.ko);
+  const koOf = (en) => dict.find((x) => x.en.toLowerCase() === String(en || "").trim().toLowerCase())?.ko || "";
+  // 수업이 준 help 를 먼저 씀(오늘 표현은 「I'm at work」처럼 문장째라 그대로 보여 주면 답이 다 보임). help 에 없을 때만 오늘 단어·표현에서 찾음
+  const wordsIn = (sent, src = (L.help || []).filter((x) => x.en && x.ko)) => {
+    const low = String(sent || "").toLowerCase(), taken = [], hit = [];
+    for (const d of [...src].sort((a, b) => b.en.length - a.en.length)) {
+      const w = d.en.toLowerCase().replace(/[.?!,]+$/, "");
+      const m = new RegExp("(^|[^a-z'])(" + w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ")(?![a-z'])").exec(low);
+      if (!m) continue;
+      const a = m.index + m[1].length, b = a + w.length;
+      if (taken.some(([s, e]) => a < e && b > s)) continue; // 더 긴 덩어리에 이미 들어간 말
+      taken.push([a, b]); hit.push({ at: a, en: d.en.replace(/[.?!,]+$/, ""), ko: d.ko });
+    }
+    if (!hit.length && src !== dict) return wordsIn(sent, dict);
+    return hit.sort((p, q) => p.at - q.at).slice(0, 4);
+  };
+  // 말하기 화면: 곁들이는 것(언제 쓰는지 · 넣을 말 · 앞 단 문장 · 붙일 말 · 틀린 문장 · 쓸 말)은 카드 안 맨 위에. 마이크 화면과 결과 화면에 똑같이 나옴
   const topSlot = () => {
     const xs = [];
+    const chip = (tag, en) => el("div", { class: "vb-word-chip" }, el("span", { class: "vbw-tag" }, tag), el("b", {}, en), koOf(en) ? el("span", { class: "vbw-m" }, koOf(en)) : null);
     if (sc.first && L.when_ko) xs.push(el("div", { class: "les-when" }, L.when_ko));
-    if (sc.blank) xs.push(el("div", { class: "vb-word-chip" }, el("span", { class: "vbw-tag" }, "넣을 말"), el("b", {}, sc.blank)));
+    if (sc.blank) xs.push(chip("넣을 말", sc.blank));
     if (sc.rung > 0) xs.push(el("div", { class: "les-rungs" }, L.ladder.slice(0, sc.rung).map((x) => el("div", {}, "✓ " + x.en))));
+    if (sc.rung > 0 && sc.keys?.[0]) xs.push(chip("붙일 말", sc.keys[0]));
+    if (sc.mode === "blind") {
+      const ws = wordsIn(sc.en);
+      if (ws.length) xs.push(el("div", { class: "les-bank" }, el("span", { class: "les-bank-tag" }, "쓸 말"), ws.map((w) => el("span", { class: "les-bank-chip" }, el("b", {}, w.en), el("span", {}, w.ko)))));
+    }
     if (sc.wrong) xs.push(el("div", { class: "les-wrong" }, el("s", {}, sc.wrong.wrong), el("span", {}, sc.wrong.why_ko || "")));
     return xs.length ? el("div", { class: "spkc-top-slot" }, xs) : null;
   };
@@ -4725,6 +4750,8 @@ function stepLecture(body) {
 
 // ---------- 2단계: 🧱 문형 재료 훑기 (문형에 바로 끼워 넣을 핵심 표현·단어를 1분 안에 빠르게 익히고 조립으로 직행) ----------
 function stepPrep(body) {
+  if (LANG === "en" && !CR.prepList && prepItems().length >= 3) return stepEnPrepDrill(body);
+  body.className = "";
   const p = CR.pkg;
   const pat = p.pattern || { form: "", meaning_ko: "" };
   const exprs = (p.expressions || []).slice(0, 5);
@@ -4845,7 +4872,114 @@ function stepPrep(body) {
     isEnFoundation() ? (enPrepEarWarmup(exprs, words) || quickCheck) : quickCheck,
     el("div", { class: "row-btns", style: "margin-top:12px" },
       CR.step > 0 ? el("button", { class: "secondary", onclick: () => { stopPrepPlay(); prevStep(); } }, "← 원어민 직강") : null,
+      LANG === "en" && prepItems().length >= 3 ? el("button", { class: "secondary", onclick: () => { stopPrepPlay(); stopSpeak(); CR.prepList = false; saveCR(); renderCourse(); } }, "🎤 말하면서 익히기") : null,
       el("button", { class: "primary", style: "margin-top:0", onclick: () => { stopPrepPlay(); nextStep(); } }, LANG === "en" ? "다음: 🎯 문형 수업 (3분) ▶" : "다음: 🗣️ 패턴 연습 ▶")));
+}
+
+// ---------- 영어 1단계: 오늘 쓸 말을 말하면서 익히기 ----------
+// 사용자 평(12/2): 「단어 공부를 너무 안 시키고 바로 문형에 넣어 보라고 하면, 수준이 올라갔을 때 문장을 못 만들고 포기한다」
+// → 듣기만 하던 목록 대신 ① 듣고 따라 말하기 ② 뜻만 보고 말하기(막힌 말은 끝에 한 번 더). 예전 목록은 「목록으로 보기」로 남김.
+// 문형 수업(2단계)은 여기서 익힌 말로만 문장을 만든다(서버 makeEnLesson 의 낱말 규칙).
+function prepItems() {
+  const p = CR?.pkg || {};
+  const seen = new Set(), xs = [];
+  for (const w of [...(p.words || []).slice(0, 10), ...(p.expressions || []).slice(0, 5)]) {
+    const en = String(w.ja || "").trim(), k = en.toLowerCase();
+    if (!en || !w.meaning_ko || seen.has(k)) continue;
+    seen.add(k);
+    xs.push({ en, ko: w.meaning_ko, rd: w.reading && w.reading !== w.ja ? w.reading : "" });
+  }
+  return xs;
+}
+function stepEnPrepDrill(body) {
+  clearTimeout(CR_LES_TIMER);
+  prefetchEnCheatSheet(); // 2단계 문형 수업을 미리 받아 둠
+  const items = prepItems();
+  const all = items.map((_, k) => k);
+  let P = CR.prep;
+  if (!P || P.n !== items.length) { P = CR.prep = { n: items.length, phase: "listen", order: all, i: 0, miss: [], again: false, first: 0 }; saveCR(); }
+  const onPrep = (ph, i) => CR && currentView === "course" && !COURSE_AWAY && stepsOf()[CR.step]?.[0] === "prep" && !CR.prepList && CR.prep === P && P.phase === ph && P.i === i;
+  const halt = () => { clearTimeout(CR_LES_TIMER); stopSpeak(); stopMyAudio(); if (rec) { try { rec.abort(); } catch {} } };
+  const render = () => { CR.prepRetry = false; saveCR(); renderCourse(); };
+  // 다음으로: 한 바퀴가 끝나면 다음 단계(듣고 따라 말하기 → 뜻 보고 말하기 → 막힌 말 한 번 더 → 끝)
+  const advance = () => {
+    halt();
+    P.i++;
+    if (P.i >= P.order.length) {
+      if (P.phase === "listen") { P.phase = "recall"; P.order = shuffleItems(all); P.i = 0; P.miss = []; P.again = false; P.first = 0; }
+      else if (P.miss.length && !P.again) { P.order = P.miss; P.miss = []; P.again = true; P.i = 0; }
+      else P.phase = "done";
+    }
+    render();
+  };
+  const back = () => { halt(); if (P.i > 0) P.i--; else if (P.phase === "recall" && !P.again) { P.phase = "listen"; P.order = all; P.i = all.length - 1; } render(); };
+  const toList = el("button", { type: "button", onclick: () => { halt(); CR.prepList = true; saveCR(); renderCourse(); } }, "목록으로 보기");
+  body.className = "step-fill-body les-fill";
+
+  if (P.phase === "done") {
+    const left = (P.miss || []).map((k) => items[k]).filter(Boolean);
+    put(body,
+      el("div", { class: "les-head" }, el("div", { class: "les-formula" }, el("b", {}, "오늘 쓸 말"), el("span", {}, `${items.length}개 준비 끝`))),
+      el("div", { class: "card les-done" },
+        el("div", { class: "big" }, "재료 준비 끝"),
+        el("div", { class: "note", style: "margin-top:6px" }, `뜻만 보고 바로 말한 말 ${P.first} / ${items.length}개. 다음 단계에서는 이 말들로만 문장을 만들어요.`),
+        left.length ? [el("div", { class: "note", style: "margin-top:12px" }, "아직 헷갈리는 말 (눌러서 듣기)"),
+          el("div", { class: "les-bank" }, left.map((x) => { const b = el("button", { type: "button", class: "les-bank-chip" }, el("b", {}, x.en), el("span", {}, x.ko)); b.onclick = () => speak(x.en, { btn: b }); return b; }))] : null),
+      el("button", { class: "primary", onclick: () => { halt(); nextStep(); } }, "다음: 🎯 문형 수업 (3분) ▶"),
+      el("div", { class: "les-nav" },
+        el("button", { type: "button", onclick: () => { halt(); CR.prep = null; render(); } }, "처음부터 다시"), toList));
+    return;
+  }
+
+  const i = P.i, k = P.order[i], x = items[k];
+  const recall = P.phase === "recall";
+  const mode = CR.prepRetry ? "open" : recall ? "blind" : "open";
+  const head = el("div", { class: "les-head" },
+    el("div", { class: "les-formula" }, el("b", {}, "오늘 쓸 말"), el("span", {}, `${i + 1} / ${P.order.length}`)),
+    el("div", { class: "les-dots" }, P.order.map((_, j) => el("i", { class: j < i ? "ok" : j === i ? "now" : "" }))));
+  const guide = el("div", { class: "les-guide" },
+    el("span", { class: "les-tag" }, recall ? (P.again ? "막힌 말 한 번 더" : "② 뜻 보고 말하기") : "① 듣고 따라 말하기"),
+    el("p", {}, recall ? "이번엔 뜻만 보고 영어로 말해 보세요." : "소리를 듣고 그대로 따라 말해 보세요."));
+  const nav = el("div", { class: "les-nav" },
+    el("button", { type: "button", disabled: i === 0 && !(recall && !P.again), onclick: back }, "‹ 이전"),
+    toList,
+    el("button", { type: "button", onclick: advance }, "건너뛰기 ›"));
+  const micCard = speakDrillCard({
+    target: x.en,
+    reading: x.rd,
+    ko: x.ko,
+    maskMode: mode,
+    limit: 0,
+    cleanStage: true,
+    autoPlayAudio: mode === "open" && !CR.prepRetry,
+    autoMic: !!CR.prepRetry,
+    passCheck: (t) => judgeSpeech(x.en, t, "", 72).ok,
+    onDone: (said) => {
+      const ok = judgeSpeech(x.en, said, "", 72).ok;
+      const firstTry = !CR.prepRetry;
+      // 뜻 보고 말하기에서 처음에 막힌 말은 끝에 한 번 더 나옴
+      if (recall && firstTry) { if (ok) { if (!P.again) P.first++; } else if (!P.miss.includes(k)) P.miss.push(k); saveCR(); }
+      const sent = el("div");
+      mountKaraoke(sent, x.en, { maskMode: "open" }).revealAll(ok);
+      if (ok) { addSpokenCount(1); passFx(); CR_LES_TIMER = setTimeout(() => { if (onPrep(P.phase, i)) advance(); }, 1000); }
+      else speak(x.en);
+      put(body, head, guide,
+        speakResultCard({
+          ok,
+          label: ok ? "✓ 좋아요!" : said ? "다시 확인" : "정답",
+          target: x.en,
+          main: ok || !said ? sent : pronDiff(x.en, said, "").node,
+          notes: el("div", { class: "spkc-res-ko" }, x.rd ? `${x.ko} · ${x.rd}` : x.ko),
+          heard: ok ? "" : said ? "내 말: " + said : "듣고 나서 🎤를 눌러 따라 말해 보세요",
+          onNext: advance,
+          onRetry: () => { halt(); CR.prepRetry = true; saveCR(); renderCourse(); },
+          misLink: !ok && said ? el("button", { type: "button", class: "spkc-foot-link", onclick: () => { if (recall && firstTry) { P.miss = P.miss.filter((m) => m !== k); if (!P.again) P.first++; } advance(); } }, "맞게 말했는데 잘못 들었어요") : null,
+          onTouch: () => clearTimeout(CR_LES_TIMER),
+        }),
+        nav);
+    },
+  });
+  put(body, head, guide, micCard, nav);
 }
 
 // ---------- 영어 입문·기초 전용: 어순 블록 조립 · 눈덩이 꼬리 잇기 · 질문 첫 2단어 신호 · 답변 뼈대 ----------
