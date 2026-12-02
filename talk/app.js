@@ -8591,14 +8591,14 @@ function rvPlan(queue) {
     return { ...x, useEx, mode, type };
   });
 }
-async function startReview(more = 0) {
+async function startReview(more = 0, silent = false) {
   VS = { phase: "loading", msg: "오늘 복습을 준비하는 중" }; renderWeak();
   try {
     const r = await api("/api/review/today", { method: "POST", body: JSON.stringify({ more }) });
     if (VS.phase !== "loading") return; // 기다리다 뒤로 나감
     rvSet(r);
     if (!r.queue.length) { VS = { phase: "hub" }; toast("오늘 복습할 것이 없어요!"); return renderWeak(); }
-    VS = { phase: "rv", queue: rvPlan(r.queue), i: 0, out: {}, sent: {}, passed: 0, n: 0, retry: false };
+    VS = { phase: "rv", queue: rvPlan(r.queue), i: 0, out: {}, sent: {}, passed: 0, n: 0, retry: false, silent };
   } catch (e) { toast(e.message); VS = { phase: "hub" }; }
   renderWeak();
 }
@@ -8630,6 +8630,8 @@ function renderReviewBox(root) {
   const startB = t.count
     ? el("button", { class: "primary rv-start", onclick: () => startReview(0) }, "오늘 복습 시작 ▶")
     : c.waiting ? el("button", { class: "secondary rv-start", onclick: () => startReview(10) }, "10개 더 하기") : null;
+  // 말할 수도 들을 수도 없는 곳에서: 같은 복습을 눌러서만 하는 판
+  const silentB = startB ? el("button", { type: "button", class: "rv-silent-btn", onclick: () => startReview(t.count ? 0 : 10, true) }, "🔇 조용히 복습 (말하기·듣기 없이 눌러서)") : null;
   const triageB = RV.needTriage
     ? el("button", { class: "challenge rv-triage", onclick: () => { VS = { phase: "triage", pick: {} }; renderWeak(); } },
         el("span", { class: "ico" }, "🧹"),
@@ -8651,7 +8653,7 @@ function renderReviewBox(root) {
   const foot = el("div", { class: "rv-foot" },
     !RV.needTriage && c.unseen >= 5 ? el("button", { type: "button", class: "spkc-foot-link", onclick: () => { VS = { phase: "triage", pick: {} }; renderWeak(); } }, "아는 말 한꺼번에 빼기") : null,
     RV.weakCount ? el("button", { type: "button", class: "spkc-foot-link", onclick: () => { VS = { phase: "weaklist" }; renderWeak(); } }, `틀린 문장 노트 ${RV.weakCount}`) : null);
-  put(root, hero, startB, triageB, seg, rows, foot);
+  put(root, hero, startB, silentB, triageB, seg, rows, foot);
 }
 
 function rvRow(x) {
@@ -8690,6 +8692,7 @@ function reviewRun(root) {
     el("div", { class: "vt-bar" }, el("i", { style: `width:${Math.max(4, Math.round((idx / q.length) * 100))}%` })),
     el("button", { type: "button", class: "rv-known", title: "복습에서 빼요", onclick: () => { delete VS.out[x.id]; rvKnown([x.id], true, () => go(idx + 1)); } }, "이미 아는 말"));
 
+  if (VS.silent) return rvSilentCard(root, head, x, idx, go);
   if (x.type === "listen") return rvListenCard(root, head, x, idx, go);
 
   const mode = VS.retry ? "open" : x.mode;
@@ -8779,6 +8782,51 @@ function rvResult(root, head, x, r) {
 }
 
 // 듣고 뜻 고르기: 소리만 듣고 뜻을 바로 아는 힘(시험에서 쓰는 쪽)
+// 조용히 복습: 말할 수도 들을 수도 없는 곳(지하철, 사무실)에서 눌러서만 하는 판. 소리를 내지 않음.
+// 「듣고 뜻 고르기」 차례의 말은 영어를 보고 뜻을 고르고, 나머지는 뜻(과 빈칸 문장)을 보고 영어를 고름. 결과는 말하기 판과 똑같이 기록
+function rvSilentCard(root, head, x, idx, go) {
+  const toKo = x.type === "listen"; // 영어 → 뜻
+  const answer = toKo ? x.m : x.w;
+  if (!x._sil) {
+    const pool = [...new Set((RV?.items || []).map((y) => (toKo ? y.m : y.w)).filter((v) => v && v !== answer))];
+    // 영어를 고를 때는 길이가 비슷한 말을 보기로(낱말엔 낱말, 표현엔 표현)
+    const near = toKo ? pool : pool.sort((a, b) => Math.abs(a.split(" ").length - answer.split(" ").length) - Math.abs(b.split(" ").length - answer.split(" ").length)).slice(0, 8);
+    x._sil = shuffleItems([answer, ...shuffleItems(near).slice(0, 3)]);
+  }
+  let picked = false;
+  const esc = (t) => String(t).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const blanked = !toKo && x.useEx && x.ex ? x.ex.replace(new RegExp(esc(x.w), "i"), "_____") : "";
+  const hasBlank = blanked.includes("_____");
+  const reveal = el("div", { class: "rv-ans", hidden: true }, el("b", {}, x.w), el("span", {}, x.m), x.ex ? el("div", { class: "note", lang: LANG }, x.ex) : null, x.exKo ? el("div", { class: "note" }, x.exKo) : null);
+  const nextB = el("button", { type: "button", class: "primary", disabled: true, onclick: () => go(idx + 1) }, idx + 1 >= VS.queue.length ? "끝내기 ▶" : "다음 ▶");
+  const grid = el("div", { class: "rv-choices" }, x._sil.map((c) => {
+    const b = el("button", { type: "button", class: "choice", lang: toKo ? "ko" : LANG }, c);
+    b.onclick = () => {
+      if (picked) return;
+      picked = true;
+      const ok = c === answer;
+      if (!(x.id in VS.out)) { VS.out[x.id] = { ok }; VS.n++; if (ok) VS.passed++; }
+      grid.querySelectorAll("button").forEach((bb) => { bb.disabled = true; if (bb.textContent === answer) bb.classList.add("ok"); });
+      if (!ok) b.classList.add("bad");
+      reveal.hidden = false;
+      nextB.disabled = false;
+      reveal.scrollIntoView({ block: "nearest" });
+      if (ok) VS_AUTO_TIMER = setTimeout(() => { VS_AUTO_TIMER = null; if (VS.phase === "rv" && VS.i === idx) go(idx + 1); }, 1300);
+    };
+    return b;
+  }));
+  put(root, head, el("div", { class: "rv-chip-slot" }),
+    el("div", { class: "card spk-card rv-listen rv-quiz", onclick: () => { if (picked) clearVocabAutoTimer(); } },
+      el("div", { class: "les-quiz-scroll" },
+        el("div", { class: "les-quiz-top" },
+          el("span", { class: "spkc-badge st-cloze" }, toKo ? "🔇 영어 보고 뜻 고르기" : hasBlank ? "🔇 빈칸에 들어갈 말 고르기" : "🔇 뜻 보고 영어 고르기"),
+          toKo ? el("div", { class: "rv-sil-q", lang: LANG }, x.w)
+            : hasBlank ? [el("div", { class: "rv-sil-q", lang: LANG }, blanked), el("div", { class: "note" }, x.exKo || x.m)]
+            : el("div", { class: "rv-sil-q" }, x.m)),
+        grid, el("div", { class: "les-why-slot" }, reveal)),
+      nextB));
+}
+
 function rvListenCard(root, head, x, idx, go) {
   if (!x._choices) {
     const others = shuffleItems([...new Set((RV?.items || []).map((y) => y.m).filter((m) => m && m !== x.m))]).slice(0, 3);
