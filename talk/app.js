@@ -1066,6 +1066,37 @@ function ring(val, max, dark = false) {
     `<text x="32" y="37" text-anchor="middle" font-size="14" font-weight="800" fill="${dark ? "#ffffff" : "#111827"}">${Math.round(p * 100)}%</text></svg>`);
 }
 
+// 영상 자막으로 수업 시작하는 칸(회화 탭의 접힌 칸에서 씀)
+function videoStartArea() {
+    const ta = el("textarea", { class: "paste", rows: 7, lang: LANG, placeholder: "유튜브에서 「…더보기 → 스크립트 표시」를 열고 자막을 통째로 복사해 붙여 넣으세요. 예능·드라마 자막도 됩니다." });
+    const ti = el("input", { class: "paste-title", placeholder: "영상 제목 (없어도 됨)" });
+    const yt = (q) => "https://www.youtube.com/results?search_query=" + encodeURIComponent(q);
+    const FIND = LANG === "en" ? [
+      ["일상 브이로그", "day in my life vlog english subtitles"],
+      ["시트콤·드라마 클립", "sitcom funny scenes english subtitles"],
+      ["토크쇼·인터뷰", "late night talk show interview clip"],
+      ["TED 강연 (짧은 영상)", "TED talk short english"],
+      ["IT·테크 리뷰", "tech review english"],
+      ["직장인 공감·스킷", "office comedy skit english"],
+    ] : [
+      ["브이로그 (사회인 일상)", "社会人 vlog 一人暮らし 休日"],
+      ["예능 토크 클립", "トーク バラエティ 公式 切り抜き"],
+      ["유튜버 그룹 (東海オンエア)", "東海オンエア"],
+      ["잡학 토크 (ゆる言語学ラジオ)", "ゆる言語学ラジオ"],
+      ["경제 뉴스 (テレ東BIZ)", "テレ東BIZ"],
+      ["회사원 공감 콩트", "サラリーマン あるある コント"],
+    ];
+    return el("div", {},
+      el("div", { class: "sub-h" }, "① 영상 없이: AI가 대본을 지어 들려줘요"),
+      el("div", { class: "gen-grid" }, [{ key: "random", name: "아무거나" }, ...M.STYLES].map((st) =>
+        el("button", { class: "gen tile", onclick: () => start("video", null, { scriptStyle: st.key }) }, el("b", {}, st.name), el("span", {}, "새 대본 듣고 대화"), el("i", { class: "tile-emoji" }, tileEmoji(st.key))))),
+      el("div", { class: "sub-h" }, "② 진짜 영상으로: 찾아서 자막 붙여 넣기"),
+      el("div", { class: "find" }, FIND.map(([t, q]) => el("a", { href: yt(q), target: "_blank", rel: "noopener" }, t, " ↗"))),
+      el("div", { class: "level-desc", style: "margin-bottom:8px" }, "영상 아래 「…더보기 → 스크립트 표시」를 열고 자막을 길게 눌러 전부 복사해 오세요. PC 가 편해요."),
+      ti, ta,
+      el("button", { class: "primary", onclick: () => start("video", null, { transcript: ta.value, videoTitle: ti.value }) }, "이 자막으로 수업 시작"),
+      el("div", { class: "level-desc" }, "자막에서 쓸 만한 표현 10개와 따라 말할 대사 5개를 뽑은 뒤, 그 영상 이야기로 대화해요."));
+}
 function renderHome() {
   const root = $("#view-home");
   holdScroll(root, "home");
@@ -1123,34 +1154,7 @@ function renderHome() {
       el("div", { class: "scenes" }, M.SCENARIOS.filter((s) => s.cat === pick.cat).map((s) =>
         el("button", { class: "scene tile", onclick: () => start("talk", s.id) }, el("small", {}, s.cat), el("b", {}, s.title), el("span", {}, "목표: " + s.goal), el("i", { class: "tile-emoji" }, tileEmoji(s.id)))))));
   } else if (pick.mode === "video") {
-    const ta = el("textarea", { class: "paste", rows: 7, lang: LANG, placeholder: "유튜브에서 「…더보기 → 스크립트 표시」를 열고 자막을 통째로 복사해 붙여 넣으세요. 예능·드라마 자막도 됩니다." });
-    const ti = el("input", { class: "paste-title", placeholder: "영상 제목 (없어도 됨)" });
-    const yt = (q) => "https://www.youtube.com/results?search_query=" + encodeURIComponent(q);
-    const FIND = LANG === "en" ? [
-      ["일상 브이로그", "day in my life vlog english subtitles"],
-      ["시트콤·드라마 클립", "sitcom funny scenes english subtitles"],
-      ["토크쇼·인터뷰", "late night talk show interview clip"],
-      ["TED 강연 (짧은 영상)", "TED talk short english"],
-      ["IT·테크 리뷰", "tech review english"],
-      ["직장인 공감·스킷", "office comedy skit english"],
-    ] : [
-      ["브이로그 (사회인 일상)", "社会人 vlog 一人暮らし 休日"],
-      ["예능 토크 클립", "トーク バラエティ 公式 切り抜き"],
-      ["유튜버 그룹 (東海オンエア)", "東海オンエア"],
-      ["잡학 토크 (ゆる言語学ラジオ)", "ゆる言語学ラジオ"],
-      ["경제 뉴스 (テレ東BIZ)", "テレ東BIZ"],
-      ["회사원 공감 콩트", "サラリーマン あるある コント"],
-    ];
-    startArea = el("div", {},
-      el("div", { class: "sub-h" }, "① 영상 없이: AI가 대본을 지어 들려줘요"),
-      el("div", { class: "gen-grid" }, [{ key: "random", name: "아무거나" }, ...M.STYLES].map((st) =>
-        el("button", { class: "gen tile", onclick: () => start("video", null, { scriptStyle: st.key }) }, el("b", {}, st.name), el("span", {}, "새 대본 듣고 대화"), el("i", { class: "tile-emoji" }, tileEmoji(st.key))))),
-      el("div", { class: "sub-h" }, "② 진짜 영상으로: 찾아서 자막 붙여 넣기"),
-      el("div", { class: "find" }, FIND.map(([t, q]) => el("a", { href: yt(q), target: "_blank", rel: "noopener" }, t, " ↗"))),
-      el("div", { class: "level-desc", style: "margin-bottom:8px" }, "영상 아래 「…더보기 → 스크립트 표시」를 열고 자막을 길게 눌러 전부 복사해 오세요. PC 가 편해요."),
-      ti, ta,
-      el("button", { class: "primary", onclick: () => start("video", null, { transcript: ta.value, videoTitle: ti.value }) }, "이 자막으로 수업 시작"),
-      el("div", { class: "level-desc" }, "자막에서 쓸 만한 표현 10개와 따라 말할 대사 5개를 뽑은 뒤, 그 영상 이야기로 대화해요."));
+    startArea = videoStartArea();
   } else {
     startArea = el("button", { class: "primary", onclick: () => start(pick.mode) }, `${M.MODES[pick.mode].name} 시작`);
   }
@@ -1183,10 +1187,10 @@ function renderHome() {
       el("div", { class: "ac-top" }, el("span", { class: "ac-ico" }, "📒"), el("span", { class: "ac-tag" }, LANG === "en" ? "하루 20개" : open ? `약점 ${open}` : "공부·시험")),
       el("b", {}, LANG === "en" ? "복습함" : "단어장 · 시험"),
       el("span", {}, LANG === "en" ? "배운 말을 잊을 만할 때 다시 · 단추 하나" : "오답 추적 · 선택 공부/시험")),
-    el("button", { class: "acad-card", onclick: () => (S.current ? switchView("lesson") : start("talk", "random")) },
+    el("button", { class: "acad-card", onclick: () => switchView("lesson") },
       el("div", { class: "ac-top" }, el("span", { class: "ac-ico" }, "💬"), el("span", { class: "ac-tag" }, `${S.sessions.length}회`)),
       el("b", {}, "1:1 자유 회화"),
-      el("span", {}, `보이스 튜터 · 오늘 ${spSt.today}문장`)),
+      el("span", {}, "장면을 골라 AI와 대화")),
     el("button", { class: "acad-card", onclick: () => switchView("course") },
       el("div", { class: "ac-top" }, el("span", { class: "ac-ico" }, LANG === "en" ? "📝" : "⚡"), el("span", { class: "ac-tag" }, nd ? `${nd.n}회차` : "정규반")),
       el("b", {}, LANG === "en" ? "집중 스피킹 · 토익" : "집중 스피킹 · 코스"),
@@ -1204,14 +1208,8 @@ function renderHome() {
     !S.hasKey ? el("div", { class: "err-msg", style: "margin-left:0" }, ".env 에 ANTHROPIC_API_KEY 가 없어서 수업을 할 수 없어요.") : null,
     courseCard, cont,
     el("div", { class: "h" }, "🎓 어학원 4대 영역 균형 학습"),
-    academyGrid, recentLogBar, setBar,
-    el("details", { class: "home-more-det" },
-      el("summary", {}, "🎲 자유 회화 · 영상 수업 · 단계 직접 고르기"),
-      challenge,
-      el("div", { class: "h" }, "수업 고르기"), modes,
-      el("div", { class: "h" }, "단계"), levels,
-      el("div", { class: "h" }, pick.mode === "talk" ? "상황" : ""), startArea,
-      el("div", { class: "h" }, "내 기록"), stats)
+    // 홈은 오늘 할 것과 네 갈래 들머리만. 자유 회화를 고르는 것(장면·단계·영상 수업·직전 수업 다시 보기)은 회화 탭 한 곳으로 모음(사용자 평 12/2: 겹치면 과감하게 없애도 됨)
+    academyGrid, setBar
   );
 }
 
@@ -1979,6 +1977,10 @@ function renderLesson() {
           el("p", { class: "note" }, "대화 중에 오른쪽 위 「나가기」를 누르면 끝내고 결과를 보거나, 나중에 이어서 할 수 있어요.")),
         el("div", { class: "h", style: "margin-top:2px" }, "장면 고르기"),
         quickStyles,
+        el("div", { class: "h", style: "margin-top:6px" }, "단계"),
+        el("div", { class: "levels" }, M.LEVELS.map((l) => el("button", { class: pick.level === l.n ? "on" : "", onclick: () => { setLevel(l.n); renderLesson(); } }, l.n))),
+        el("div", { class: "level-desc" }, M.LEVELS[pick.level - 1].name),
+        el("details", { class: "home-more-det" }, el("summary", {}, "🎬 영상 자막으로 대화하기"), videoStartArea()),
         lastSess ? el("button", { class: "recent-log-bar", style: "width:100%", onclick: () => openLog(lastSess) },
           el("div", {},
             el("b", {}, `📝 직전 1:1 수업 다시 보기 · ${lastSess.title}`),
