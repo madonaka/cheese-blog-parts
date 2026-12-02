@@ -3553,7 +3553,7 @@ function speakDrillCard({ target, reading = "", ko = "", stageLabel = "", maskMo
     }, "⌨️ 직접 입력");
 
     const liveSlot = el("div", { class: "spkc-live-slot" }, heardEl, recBar);
-    return el("div", { class: "card spk-card spkc-card" },
+    const cleanCard = el("div", { class: "card spk-card spkc-card" },
       el("div", { class: "spkc-star" }, starBtn({ text: target, reading, meaning_ko: ko, kind: "sentence" })),
       el("div", { class: "spkc-prompt-zone" },
         stageLabel ? el("span", { class: `spkc-badge ${stageCls}` }, stageLabel) : null,
@@ -3569,6 +3569,8 @@ function speakDrillCard({ target, reading = "", ko = "", stageLabel = "", maskMo
       (onPrev || onSkip) ? el("div", { class: "vt-card-nav" },
         el("button", { type: "button", disabled: !canPrev, onclick: () => { if (recording) cancelRec(); onPrev?.(); } }, "‹ 이전"),
         el("button", { type: "button", onclick: () => { if (recording) cancelRec(); onSkip?.(); } }, "건너뛰기 ›")) : null);
+    fitPromptZone(cleanCard);
+    return cleanCard;
   }
 
   return el("div", { class: "card spk-card" },
@@ -3752,6 +3754,19 @@ function prefetchEnCheatSheet() {
 // 사용자 평(2026-12-01): 예전 요약표는 「뭘 해야 하는지 안 와닿고 쓸모없는 내용이 많다」. 그래서
 // 한 화면에 한 가지만, 맨 위 한 줄이 「지금 할 일」, 그리고 곧바로 말하기. 차례: 문형 → 바꿔 말하기 3 → 길게 말하기 3단 → 자주 틀리는 곳 → 확인 2
 // 한국어 음성 설명은 없음(글 한 줄). 영어만 원어민 음성.
+// 카드 안쪽(문장 구역)이 넘쳐서 잘려 보이면 글씨와 여백을 줄여 다 보이게 함(사용자 지적 12/2: 「카드 내부가 길어지면 잘린다」).
+// 두 단계: 조금 촘촘하게(spkc-tight) → 그래도 넘치면 더 촘촘하게(spkc-tighter). 카드가 화면에 붙은 뒤에 재야 해서 조금 늦춰 부름
+function fitPromptZone(card) {
+  const run = () => {
+    const z = card.isConnected ? card.querySelector(".spkc-prompt-zone") : null;
+    if (!z) return;
+    const over = () => z.scrollHeight - z.clientHeight > 2;
+    if (over()) card.classList.add("spkc-tight");
+    if (over()) card.classList.add("spkc-tighter");
+  };
+  setTimeout(run, 0);
+  setTimeout(run, 150);
+}
 // 말한 뒤의 결과 카드. speakDrillCard(cleanStage) 와 뼈대가 같다(위: 문장 / 아래: 한 줄 + 단추 줄 + 작은 글 줄).
 // 마이크 화면과 결과 화면을 오갈 때 카드 크기와 단추 자리가 움직이지 않게 하려는 것(사용자 평: 「커졌다 작아졌다 해서 어지럽다」).
 // 가운데 큰 단추는 마이크가 있던 바로 그 자리: 맞으면 ▶(다음), 틀리면 🎤(다시 말하기). 🔊 🐢 도 같은 자리.
@@ -3766,7 +3781,7 @@ function speakResultCard({ ok, label, target, main, notes = null, top = null, ke
   const small = ok
     ? el("button", { type: "button", class: "spk-sub-btn", title: "한 번 더 말하기", onclick: onRetry }, "🎤")
     : el("button", { type: "button", class: "spk-sub-btn", title: nextTitle, onclick: onNext }, "▶");
-  return el("div", { class: "card spk-card spkc-card spkc-result " + (ok ? "is-ok" : "is-bad"), onclick: onTouch },
+  const resCard = el("div", { class: "card spk-card spkc-card spkc-result " + (ok ? "is-ok" : "is-bad"), onclick: onTouch },
     el("div", { class: "spkc-prompt-zone" },
       top,
       // 말하기 카드에 단계 이름표가 있었으면 그 자리만 비워 둠(문장이 위로 당겨지지 않게)
@@ -3778,6 +3793,8 @@ function speakResultCard({ ok, label, target, main, notes = null, top = null, ke
       el("div", { class: "spk-dock spkc-dock" }, sp, slow, big, small),
       el("div", { class: "spkc-sub-links" }, misLink || el("span", { class: "spkc-foot-link", style: "visibility:hidden" }, "·"))),
     nav);
+  fitPromptZone(resCard);
+  return resCard;
 }
 
 let CR_LES_ERR = "", CR_LES_TIMER = null;
@@ -3971,7 +3988,7 @@ function stepEnLesson(body) {
     const groupOf = (en) => (L.slots || []).find((g) => g.items.some((x) => x.en.toLowerCase() === String(en || "").trim().toLowerCase()))?.name_ko || "";
     if (sc.first && L.when_ko) xs.push(el("div", { class: "les-when" }, L.when_ko));
     if (sc.blank && !(sc.rung > 0)) xs.push(chip(groupOf(sc.blank) ? `넣을 말 · ${groupOf(sc.blank)}` : "넣을 말", sc.blank));
-    if (sc.rung > 0) xs.push(el("div", { class: "les-rungs" }, L.ladder.slice(0, sc.rung).map((x) => el("div", {}, "✓ " + x.en))));
+    // 앞 단 문장은 따로 적지 않음: 아래 문장에 앞 단이 그대로 보이고 새로 붙는 꼬리만 빈칸이라 겹침(자리만 차지해 카드 안이 넘쳤음)
     if (sc.rung > 0 && sc.keys?.[0]) xs.push(chip("붙일 말", sc.keys[0]));
     if (sc.rung > 0 && sc.why) xs.push(el("div", { class: "les-why-line" }, "💡 " + sc.why));
     // 「쓸 말」 칩은 「영어 순서」 줄이 없는 반(초중급 이상)에서만. 입문·기초반은 그 줄이 발판이라 영어 낱말까지 주면 읽기가 됨
@@ -4028,6 +4045,7 @@ function stepEnLesson(body) {
   const ts = topSlot();
   if (ts) micCard.querySelector(".spkc-prompt-zone")?.prepend(ts);
   put(body, head, guide, micCard, nav);
+  fitPromptZone(micCard);
 }
 
 function stepEnSpeakLesson(body) {
