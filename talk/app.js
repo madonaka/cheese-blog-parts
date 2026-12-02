@@ -2722,12 +2722,19 @@ function renderCourse() {
 // (끝낸 회차는 복습, 아직 안 한 회차는 미리 공부). 주간 시험 줄과, 아직 회차가 안 정해진 뒤쪽 문형은 보기만 함
 function renderPatternList(root) {
   const co = S.course;
+  const C = S.courseMeta;
+  const SY = C?.SYLLABUS || {};
   const next = co.plan.find((d) => !co.done[d.n]);
   const lessons = co.plan.filter((d) => !d.test);
   const doneCnt = lessons.filter((d) => co.done[d.n]).length;
   const planned = new Set(co.plan.filter((d) => d.unitNo).map((d) => d.unitNo));
-  const later = (S.courseMeta?.SYLLABUS?.[co.key]?.units || []).filter((u) => !planned.has(u.unitNo));
-  const body = (d) => el("div", { class: "rm-body" }, el("b", { lang: LANG }, d.pattern), el("span", {}, `${d.pattern_ko} · ${d.theme_ko}`));
+  const later = (SY[co.key]?.units || []).filter((u) => !planned.has(u.unitNo));
+  const goalOf = (key) => String(SY[key]?.badge || "").replace(/^도달 목표:\s*/, "");
+  // 줄: 문형 · 뜻 · 쓰는 곳(그 문형으로 무엇을 말하게 되는지). 사용자 말(12/2): 「저 문형까지 배우면 이런 것까지 할 수 있겠구나 하는 마음으로 본다」
+  const body = (d) => el("div", { class: "rm-body" },
+    el("b", { lang: LANG }, d.pattern),
+    el("span", {}, d.pattern_ko),
+    d.theme_ko ? el("span", { class: "pl-use" }, el("i", {}, "쓰는 곳"), d.theme_ko) : null);
   const row = (d) => {
     const done = !!co.done[d.n];
     const no = el("span", { class: "rm-no" }, done ? "✓" : String(d.n));
@@ -2735,18 +2742,39 @@ function renderPatternList(root) {
     return el("button", { type: "button", class: "pl-row" + (done ? " done" : "") + (d.n === next?.n ? " now" : ""), onclick: () => openStudy(d.n) },
       no, body(d), el("span", { class: "pl-act" }, done ? "복습" : "미리 공부"));
   };
+  // 다른 반: 이름 · 도달 목표 한 줄만 보이고, 누르면 그 반의 문형이 펼쳐짐(보기만)
+  const ladder = C?.COURSES || [];
+  const at = ladder.findIndex((c) => c.key === co.key);
+  const otherClass = (c, when) => {
+    const units = SY[c.key]?.units || [];
+    if (!units.length) return null;
+    return el("details", { class: "card pl-card pl-other" },
+      el("summary", {},
+        el("div", { class: "pl-sum" }, el("span", { class: "pl-when" }, when), el("b", {}, c.name), el("span", { class: "pl-cnt" }, `문형 ${units.length}개`)),
+        el("div", { class: "pl-goal" }, goalOf(c.key) || c.desc)),
+      el("div", { class: "pl-list" }, units.map((u) => el("div", { class: "pl-row later" }, el("span", { class: "rm-no" }, String(u.unitNo)), body(u)))));
+  };
+  const after = at >= 0 ? ladder.slice(at + 1) : [];
+  const before = at > 0 ? ladder.slice(0, at) : [];
+  const total = ladder.reduce((n, c) => n + (SY[c.key]?.units || []).length, 0);
   put(root,
     backBar("회차별 문형", () => { CLIST = false; renderCourse(); }),
+    // 전체 길: 반을 차례로, 지금 반만 진하게
+    ladder.length > 1 ? el("div", { class: "pl-ladder" }, ladder.map((c, k) => [k ? el("i", {}, "›") : null, el("span", { class: k === at ? "on" : "" }, c.name)])) : null,
+    ladder.length > 1 ? el("div", { class: "pl-total" }, `전체 ${ladder.length}개 반 · 문형 ${total}개. 지금은 ${at + 1}번째 반이에요.`) : null,
     el("div", { class: "card pl-card" },
       el("div", { class: "pl-head" }, el("b", {}, co.name), el("span", {}, `${doneCnt}/${lessons.length}회차 끝냄`)),
+      goalOf(co.key) ? el("div", { class: "pl-goal" }, goalOf(co.key)) : null,
       el("div", { class: "note" }, "줄을 누르면 그 회차의 문형 수업만 따로 열려요. 끝낸 회차는 복습, 아직 안 한 회차는 미리 공부예요."),
       el("div", { class: "pl-list" }, co.plan.map(row))),
     later.length ? [
-      el("div", { class: "h" }, "그다음에 배울 문형"),
+      el("div", { class: "h" }, `${co.name}에서 그다음에 배울 문형 ${later.length}개`),
       el("div", { class: "card pl-card" },
         el("div", { class: "note" }, "지금 4주를 끝내고 진단을 보면 회차가 정해져요."),
         el("div", { class: "pl-list" }, later.map((u) => el("div", { class: "pl-row later" }, el("span", { class: "rm-no" }, "·"), body(u))))),
-    ] : null);
+    ] : null,
+    after.length ? [el("div", { class: "h" }, "이 반 다음에 가는 반"), after.map((c, k) => otherClass(c, k ? "그 뒤" : "다음 반"))] : null,
+    before.length ? [el("div", { class: "h" }, "앞에 있는 반"), before.map((c) => otherClass(c, "앞 반"))] : null);
 }
 // 그 회차의 문형 수업만 따로 열기. 하던 회차가 있으면 치워 두었다가 나올 때 되돌림. 코스 진행·점수·완료 기록은 건드리지 않음
 async function openStudy(n) {
