@@ -3424,7 +3424,7 @@ function speakDrillCard({ target, reading = "", ko = "", stageLabel = "", maskMo
     pill.textContent = "이제 스피킹 하세요…";
     pill.className = "spk-pill live";
     cover(true);
-    heardEl.textContent = canCover ? "문장을 가렸어요. 떠올려서 말해 보세요 (막히면 💡)" : "듣고 있어요… (말이 꼬이면 아래 '다시 말하기'를 누르세요)";
+    heardEl.textContent = canCover ? "가렸어요. 떠올려서 말해 보세요 (막히면 💡)" : "듣고 있어요… (말이 꼬이면 아래 '다시 말하기'를 누르세요)";
     if (limit) {
       clearInterval(timer);
       timer = setInterval(() => {
