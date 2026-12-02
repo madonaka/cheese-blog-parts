@@ -8592,6 +8592,7 @@ async function rvLoad(force = false) {
 }
 // 답은 그 장을 떠날 때 한 번만 보냄(「잘못 들었어요」로 고칠 틈을 둠). 차례대로 보내 서로 덮어쓰지 않게 함
 function rvCommit(x) {
+  if (x.gram) return; // 문형 문제는 낱말 복습 간격과 상관없음
   const o = VS.out?.[x.id];
   if (!o || VS.sent?.[x.id]) return;
   VS.sent[x.id] = true;
@@ -8624,8 +8625,16 @@ async function startReview(more = 0, silent = false) {
     const r = await api("/api/review/today", { method: "POST", body: JSON.stringify({ more }) });
     if (VS.phase !== "loading") return; // 기다리다 뒤로 나감
     rvSet(r);
-    if (!r.queue.length) { VS = { phase: "hub" }; toast("오늘 복습할 것이 없어요!"); return renderWeak(); }
-    VS = { phase: "rv", queue: rvPlan(r.queue), i: 0, out: {}, sent: {}, passed: 0, n: 0, retry: false, silent };
+    // 조용히 복습: 끝낸 회차의 문형(문법) 문제도 뒤에 몇 개 붙임(최근 회차 것부터 4개까지)
+    let gram = [];
+    if (silent) {
+      const g = await api("/api/review/grammar", { method: "POST", body: "{}" }).catch(() => null);
+      if (VS.phase !== "loading") return;
+      gram = (g?.items || []).slice(0, 12);
+      gram = shuffleItems(gram).slice(0, 4).map((x) => ({ ...x, gram: true, type: "gram", w: x.choices[x.answer], m: x.formula }));
+    }
+    if (!r.queue.length && !gram.length) { VS = { phase: "hub" }; toast("오늘 복습할 것이 없어요!"); return renderWeak(); }
+    VS = { phase: "rv", queue: [...rvPlan(r.queue), ...gram], i: 0, out: {}, sent: {}, passed: 0, n: 0, retry: false, silent };
   } catch (e) { toast(e.message); VS = { phase: "hub" }; }
   renderWeak();
 }
@@ -8658,7 +8667,7 @@ function renderReviewBox(root) {
     ? el("button", { class: "primary rv-start", onclick: () => startReview(0) }, "오늘 복습 시작 ▶")
     : c.waiting ? el("button", { class: "secondary rv-start", onclick: () => startReview(10) }, "10개 더 하기") : null;
   // 말할 수도 들을 수도 없는 곳에서: 같은 복습을 눌러서만 하는 판
-  const silentB = startB ? el("button", { type: "button", class: "rv-silent-btn", onclick: () => startReview(t.count ? 0 : 10, true) }, "🔇 조용히 복습 (말하기·듣기 없이 눌러서)") : null;
+  const silentB = el("button", { type: "button", class: "rv-silent-btn", onclick: () => startReview(t.count ? 0 : c.waiting ? 10 : 0, true) }, "🔇 조용히 복습 (눌러서만 · 배운 문형 문제 포함)");
   const triageB = RV.needTriage
     ? el("button", { class: "challenge rv-triage", onclick: () => { VS = { phase: "triage", pick: {} }; renderWeak(); } },
         el("span", { class: "ico" }, "🧹"),
@@ -8811,7 +8820,57 @@ function rvResult(root, head, x, r) {
 // 듣고 뜻 고르기: 소리만 듣고 뜻을 바로 아는 힘(시험에서 쓰는 쪽)
 // 조용히 복습: 말할 수도 들을 수도 없는 곳(지하철, 사무실)에서 눌러서만 하는 판. 소리를 내지 않음.
 // 「듣고 뜻 고르기」 차례의 말은 영어를 보고 뜻을 고르고, 나머지는 뜻(과 빈칸 문장)을 보고 영어를 고름. 결과는 말하기 판과 똑같이 기록
+// 고르는 카드를 화면 높이에 딱 맞춤: 페이지에 스크롤이 생기지 않고(넘치면 카드 안에서만 움직임) 「다음」 단추가 늘 같은 자리
+function fitCardToScreen(card) {
+  card.classList.add("rv-fit");
+  const fit = () => {
+    if (!card.isConnected) return;
+    const se = document.scrollingElement; if (se) se.scrollTop = 0;
+    const tabs = $("#tabs");
+    const bottom = tabs && getComputedStyle(tabs).display !== "none" ? tabs.getBoundingClientRect().top : innerHeight;
+    card.style.height = Math.max(340, Math.floor(bottom - card.getBoundingClientRect().top - 12)) + "px";
+  };
+  fit(); // 넣자마자 한 번(화면이 가려져 있으면 rAF 가 안 돌아서), 그리고 그린 뒤 한 번 더
+  requestAnimationFrame(fit);
+  setTimeout(fit, 120);
+}
+// 조용히 복습의 문형(문법) 문제: 빈칸에 들어갈 꼴 고르기 / 바른 문장 고르기
+function rvGramCard(root, head, x, idx, go) {
+  if (!x._sil) x._sil = shuffleItems(x.choices.slice());
+  const answer = x.choices[x.answer];
+  let picked = false, wrong = false;
+  const reveal = el("div", { class: "rv-ans", hidden: true }, x.kind === "blank" ? el("b", { lang: LANG }, x.q.replace(/_{2,}/, answer)) : el("b", { lang: LANG }, answer), el("span", {}, x.why_ko || ""));
+  const nextB = el("button", { type: "button", class: "primary", disabled: true, onclick: () => go(idx + 1) }, idx + 1 >= VS.queue.length ? "끝내기 ▶" : "다음 ▶");
+  const grid = el("div", { class: "rv-choices" }, x._sil.map((c) => {
+    const b = el("button", { type: "button", class: "choice", lang: LANG }, c);
+    b.onclick = (ev) => {
+      ev.stopPropagation();
+      if (picked) return;
+      picked = true;
+      const ok = c === answer;
+      wrong = !ok;
+      if (!(x.id in VS.out)) { VS.out[x.id] = { ok }; VS.n++; if (ok) VS.passed++; }
+      grid.querySelectorAll("button").forEach((bb) => { bb.disabled = true; if (bb.textContent === answer) bb.classList.add("ok"); });
+      if (!ok) b.classList.add("bad");
+      reveal.hidden = false;
+      nextB.disabled = false;
+      if (ok) VS_AUTO_TIMER = setTimeout(() => { VS_AUTO_TIMER = null; if (VS.phase === "rv" && VS.i === idx) go(idx + 1); }, 1400);
+    };
+    return b;
+  }));
+  const card = el("div", { class: "card spk-card rv-listen rv-quiz", onclick: () => { if (wrong) go(idx + 1); else if (picked) clearVocabAutoTimer(); } },
+    el("div", { class: "les-quiz-scroll" },
+      el("div", { class: "les-quiz-top" },
+        el("span", { class: "spkc-badge st-blind" }, `🔇 문형 문제 · ${x.n}회차`),
+        el("div", { class: "note" }, `${x.formula}${x.formula_ko ? " · " + x.formula_ko : ""}`),
+        el("div", { class: "rv-sil-q", lang: x.kind === "blank" ? LANG : "ko" }, x.kind === "blank" ? x.q : "어느 쪽이 바른 문장일까요?")),
+      grid, el("div", { class: "les-why-slot" }, reveal)),
+    nextB);
+  put(root, head, card);
+  fitCardToScreen(card);
+}
 function rvSilentCard(root, head, x, idx, go) {
+  if (x.gram) return rvGramCard(root, head, x, idx, go);
   const toKo = x.type === "listen"; // 영어 → 뜻
   const answer = toKo ? x.m : x.w;
   if (!x._sil) {
@@ -8820,30 +8879,33 @@ function rvSilentCard(root, head, x, idx, go) {
     const near = toKo ? pool : pool.sort((a, b) => Math.abs(a.split(" ").length - answer.split(" ").length) - Math.abs(b.split(" ").length - answer.split(" ").length)).slice(0, 8);
     x._sil = shuffleItems([answer, ...shuffleItems(near).slice(0, 3)]);
   }
-  let picked = false;
+  let picked = false, wrong = false;
   const esc = (t) => String(t).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const blanked = !toKo && x.useEx && x.ex ? x.ex.replace(new RegExp(esc(x.w), "i"), "_____") : "";
   const hasBlank = blanked.includes("_____");
-  const reveal = el("div", { class: "rv-ans", hidden: true }, el("b", {}, x.w), el("span", {}, x.m), x.ex ? el("div", { class: "note", lang: LANG }, x.ex) : null, x.exKo ? el("div", { class: "note" }, x.exKo) : null);
+  // 정답은 보기에서 초록으로 표시되므로 아래에는 「말 · 뜻」 한 줄과 예문만(카드 안에서도 스크롤이 안 생기게 짧게)
+  const reveal = el("div", { class: "rv-ans", hidden: true }, el("b", {}, `${x.w} · ${x.m}`), x.ex ? el("div", { class: "note", lang: LANG }, x.ex) : null);
   const nextB = el("button", { type: "button", class: "primary", disabled: true, onclick: () => go(idx + 1) }, idx + 1 >= VS.queue.length ? "끝내기 ▶" : "다음 ▶");
   const grid = el("div", { class: "rv-choices" }, x._sil.map((c) => {
     const b = el("button", { type: "button", class: "choice", lang: toKo ? "ko" : LANG }, c);
-    b.onclick = () => {
+    b.onclick = (ev) => {
+      ev.stopPropagation();
       if (picked) return;
       picked = true;
       const ok = c === answer;
+      wrong = !ok;
       if (!(x.id in VS.out)) { VS.out[x.id] = { ok }; VS.n++; if (ok) VS.passed++; }
       grid.querySelectorAll("button").forEach((bb) => { bb.disabled = true; if (bb.textContent === answer) bb.classList.add("ok"); });
       if (!ok) b.classList.add("bad");
       reveal.hidden = false;
       nextB.disabled = false;
-      reveal.scrollIntoView({ block: "nearest" });
-      if (ok) VS_AUTO_TIMER = setTimeout(() => { VS_AUTO_TIMER = null; if (VS.phase === "rv" && VS.i === idx) go(idx + 1); }, 1300);
+      // 맞으면 1초 뒤 스스로 다음(누를 것 없음). 틀리면 정답을 읽고 카드 아무 데나 누르면 다음
+      if (ok) VS_AUTO_TIMER = setTimeout(() => { VS_AUTO_TIMER = null; if (VS.phase === "rv" && VS.i === idx) go(idx + 1); }, 1000);
     };
     return b;
   }));
-  put(root, head, el("div", { class: "rv-chip-slot" }),
-    el("div", { class: "card spk-card rv-listen rv-quiz", onclick: () => { if (picked) clearVocabAutoTimer(); } },
+  const card =
+    el("div", { class: "card spk-card rv-listen rv-quiz", onclick: () => { if (wrong) go(idx + 1); else if (picked) clearVocabAutoTimer(); } },
       el("div", { class: "les-quiz-scroll" },
         el("div", { class: "les-quiz-top" },
           el("span", { class: "spkc-badge st-cloze" }, toKo ? "🔇 영어 보고 뜻 고르기" : hasBlank ? "🔇 빈칸에 들어갈 말 고르기" : "🔇 뜻 보고 영어 고르기"),
@@ -8851,7 +8913,9 @@ function rvSilentCard(root, head, x, idx, go) {
             : hasBlank ? [el("div", { class: "rv-sil-q", lang: LANG }, blanked), el("div", { class: "note" }, x.exKo || x.m)]
             : el("div", { class: "rv-sil-q" }, x.m)),
         grid, el("div", { class: "les-why-slot" }, reveal)),
-      nextB));
+      nextB);
+  put(root, head, card);
+  fitCardToScreen(card);
 }
 
 function rvListenCard(root, head, x, idx, go) {
