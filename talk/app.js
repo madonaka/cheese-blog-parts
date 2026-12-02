@@ -1122,7 +1122,7 @@ function renderHome() {
     el("div", { class: "days days-dark" }, S.last14.map((d) => el("i", { class: (d.xp > 0 ? "on" : "") + (d.date === S.today ? " today" : ""), style: `height:${Math.max(4, (d.xp / maxDay) * 28)}px`, title: `${d.date} ${d.xp}점` })))
   );
 
-  const cont = S.current ? el("button", { class: "challenge", onclick: () => switchView("lesson") },
+  const cont = S.current ? el("button", { class: "challenge", onclick: openTalkLive },
     el("span", { class: "ico" }, "▶"), el("div", {}, el("b", {}, "하던 수업 이어 하기"), el("span", {}, S.current.scenario?.title || M.MODES[S.current.mode].name))) : null;
 
   const nd = S.course?.v === 2 ? S.course.plan.find((d) => !S.course.done[d.n]) : null;
@@ -1187,7 +1187,7 @@ function renderHome() {
       el("div", { class: "ac-top" }, el("span", { class: "ac-ico" }, "📒"), el("span", { class: "ac-tag" }, LANG === "en" ? "하루 20개" : open ? `약점 ${open}` : "공부·시험")),
       el("b", {}, LANG === "en" ? "복습함" : "단어장 · 시험"),
       el("span", {}, LANG === "en" ? "배운 말을 잊을 만할 때 다시 · 단추 하나" : "오답 추적 · 선택 공부/시험")),
-    el("button", { class: "acad-card", onclick: () => switchView("lesson") },
+    el("button", { class: "acad-card", onclick: openTalkHome },
       el("div", { class: "ac-top" }, el("span", { class: "ac-ico" }, "💬"), el("span", { class: "ac-tag" }, `${S.sessions.length}회`)),
       el("b", {}, "1:1 자유 회화"),
       el("span", {}, "장면을 골라 AI와 대화")),
@@ -1233,6 +1233,7 @@ async function start(mode, scenarioId, extra = {}) {
   showReview(false);
   // 소리 재생은 사용자가 누른 직후여야 막히지 않는다(모바일). 빈 소리로 길을 열어 둔다.
   unlockAudio();
+  TALK_HUB = false;
   S.current = { mode, level: pick.level, scenario: scenarioId && scenarioId !== "random" ? M.SCENARIOS.find((s) => s.id === scenarioId) || null : null, missions: [], combo: 0, score: 0, display: [] };
   switchView("lesson");
   renderLessonHead();
@@ -1260,8 +1261,13 @@ function thinkingEl(text = "") {
 }
 
 const lessonFaceOn = () => getPref("lessonFace", "1") === "1";
+// 회화 탭은 늘 「회화 홈」(무엇을 하는 곳인지 + 장면 고르기)부터 보여 줌. 하던 대화가 있으면 그 화면 맨 위의 「이어하기」 카드로 들어감.
+// 예전에는 하던 대화가 남아 있으면 탭을 누르자마자 그 대화로 들어가서 고르는 화면이 아예 안 보였음(사용자 지적 12/2: 「회화의 홈 같은 건 없나, 선택권 없이 아무거나 하는 건가」)
+let TALK_HUB = true;
+function openTalkHome() { TALK_HUB = true; switchView("lesson"); }
+function openTalkLive() { TALK_HUB = false; switchView("lesson"); }
 function renderLessonHead() {
-  const c = S.current;
+  const c = TALK_HUB ? null : S.current;
   const head = $("#lessonHead");
   LESSON_COACH_CTRL = null;
   const oldDockSt = $("#enDockStarters");
@@ -1295,7 +1301,7 @@ function renderLessonHead() {
     oldDockSt?.remove();
   }
   const lv = M.LEVELS[c.level - 1];
-  const faceOn = lessonFaceOn();
+  const faceOn = false; // 상대 얼굴 띠는 화면만 차지해서 뺌(상대 이름은 차례 줄에 나옴)
   // 머리를 줄임(사용자 평 12/2: 「들어가면 뭐가 뭔지 너무 복잡하고 나가는 방법도 복잡하다」).
   // 나가는 길은 「나가기」 하나(누르면 끝내고 결과 보기 / 나중에 이어서 하기). 할 일은 지금 것 한 줄만 보이고 누르면 전부 펼쳐짐
   const goals = c.goals || [];
@@ -1328,16 +1334,10 @@ function renderLessonHead() {
       el("div", { class: "lh-title" },
         el("b", {}, c.scenario ? c.scenario.title : M.MODES[c.mode].name),
         el("span", {}, (c.scenario ? "목표: " + c.scenario.goal + " · " : "") + lv.name + (c.twist ? " · 반전: " + c.twist : "") + (c.cost ? ` · 이번 수업 $${c.cost.toFixed(3)}` : ""))),
-      el("div", { class: "score" }, el("b", {}, c.score || 0), el("span", {}, c.combo >= 2 ? `🔥 ${c.combo}콤보` : "")),
-      el("div", { class: "lh-btns" },
-        el("button", { class: "mini end", onclick: () => { LH_EXIT_OPEN = !LH_EXIT_OPEN; renderLessonHead(); } }, LH_EXIT_OPEN ? "닫기" : "나가기"))),
-    // 나가는 길은 이 단추 하나. 누르면 두 가지 가운데 고름
-    LH_EXIT_OPEN ? el("div", { class: "lh-exit" },
-      el("button", { class: "primary", style: "margin-top:0", onclick: () => { LH_EXIT_OPEN = false; endLesson(); } }, c.turns ? "끝내고 결과 보기" : "그냥 끝내기"),
-      el("button", { class: "secondary", onclick: () => { LH_EXIT_OPEN = false; if (CR?.inTalk) { COURSE_AWAY = false; switchView("course"); } else switchView("home"); } }, "나중에 이어서 하기"),
-      el("div", { class: "note" }, c.turns ? "「나중에 이어서」를 누르면 대화가 그대로 남아, 회화 탭에 다시 오면 이어집니다." : "아직 한 마디도 안 했어요.")) : null,
-    coachNode,
-    goalBox);
+      el("button", { class: "lh-end", title: "대화를 끝내고 결과 보기", onclick: () => $("#endBtn").click() }, "끝내기")),
+    ...[coachNode, goalBox].filter(Boolean));
+  // 다른 화면들과 같은 자리(맨 왼쪽 위)에 「뒤로」: 대화는 그대로 두고 회화 홈(코스에서 왔으면 코스)으로
+  head.querySelector(".lh-row")?.prepend(el("button", { class: "back-btn lh-back", onclick: () => { if (CR?.inTalk) { COURSE_AWAY = false; switchView("course"); } else openTalkHome(); } }, CR?.inTalk ? "‹ 코스" : "‹ 회화 홈"));
 }
 let LH_GOAL_OPEN = false, LH_EXIT_OPEN = false;
 
@@ -1916,12 +1916,14 @@ function renderLesson() {
   feed.replaceChildren();
   feed.classList.toggle("paged", LV === "page");
   // 한 장씩 보기에서 교정·고쳐 말하기 단계이거나 진행 중인 1:1 대화가 없으면 하단 입력줄(중복 마이크)을 숨김
-  $("#dock").hidden = !S.current || (LV === "page" && PG.fb);
-  if (LV === "page" && S.current) { renderPage(feed); feed.scrollTop = 0; return; }
-  const d = S.current?.display || [];
+  const live = !!S.current && !TALK_HUB;
+  document.body.classList.toggle("in-lesson", currentView === "lesson" && live);
+  $("#dock").hidden = !live || (LV === "page" && PG.fb);
+  if (LV === "page" && live) { renderPage(feed); feed.scrollTop = 0; return; }
+  const d = live ? S.current.display || [] : [];
   d.forEach((t, i) => feed.append(t.role === "ai" ? aiEl(t, i === d.length - 1) : t.role === "video" ? videoEl(t.video) : meEl(t)));
-  if (!S.current) {
-    // 진행 중인 1:1 대화가 없을 때: 빈 화면 대신 [방금 하던 학습 이어하기 + 1:1 회화 바로 시작] 허브 제공!
+  if (!live) {
+    // 회화 홈: 빈 화면 대신 [방금 하던 학습 이어하기 + 1:1 회화 바로 시작] 허브 제공!
     const cards = [];
     if (CR && S.course && CR.key === S.course.key && S.course.v === 2) {
       const steps = stepsOf();
@@ -1974,8 +1976,14 @@ function renderLesson() {
         el("div", { class: "card talk-intro" },
           el("b", {}, "💬 AI와 자유 회화"),
           el("p", {}, "배운 말을 실제 대화로 써 보는 곳이에요. 장면을 고르면 AI가 상대역을 맡고, 한 마디 할 때마다 바로 고쳐 줘요."),
-          el("p", { class: "note" }, "대화 중에 오른쪽 위 「나가기」를 누르면 끝내고 결과를 보거나, 나중에 이어서 할 수 있어요.")),
-        el("div", { class: "h", style: "margin-top:2px" }, "장면 고르기"),
+          el("p", { class: "note" }, "대화 화면 왼쪽 위 「‹ 회화 홈」으로 언제든 돌아오고, 오른쪽 위 「끝내기」를 누르면 결과가 나와요.")),
+        // 하던 대화가 있으면 맨 위에
+        S.current ? el("div", { class: "talk-resume" },
+          el("button", { class: "challenge", style: "width:100%", onclick: openTalkLive },
+            el("span", { class: "ico" }, "▶"),
+            el("div", {}, el("b", {}, "하던 대화 이어하기"), el("span", {}, `${S.current.scenario?.title || M.MODES[S.current.mode]?.name || "대화"} · ${S.current.turns || 0}마디 함`))),
+          el("button", { type: "button", class: "spkc-foot-link", onclick: () => $("#endBtn").click() }, "이 대화 끝내고 결과 보기")) : null,
+        el("div", { class: "h", style: "margin-top:2px" }, S.current ? "새 장면으로 시작하기" : "장면 고르기"),
         quickStyles,
         el("div", { class: "h", style: "margin-top:6px" }, "단계"),
         el("div", { class: "levels" }, M.LEVELS.map((l) => el("button", { class: pick.level === l.n ? "on" : "", onclick: () => { setLevel(l.n); renderLesson(); } }, l.n))),
@@ -2239,7 +2247,7 @@ async function endLesson(silent = false) {
     renderTop();
     if (!silent && r.report) showReport(r.report);
     if (!silent && CR?.inTalk) { CR.inTalk = false; if (stepsOf()[CR.step]?.[0] === "talk") { CR.score += Math.min(100, r.report?.total || 0); CR.step++; } saveCR(); switchView("course"); }
-    else if (!silent) switchView("home");
+    else if (!silent) openTalkHome(); // 끝내면 회화 홈으로(다음 장면을 바로 고를 수 있게)
   } catch (e) { toast(e.message); }
 }
 
@@ -9951,7 +9959,7 @@ let currentView = "home";
 function switchView(v) {
   if (v !== "course") { stopLecture(); stopToeicTimer(); }
   currentView = v;
-  document.body.classList.toggle("in-lesson", v === "lesson" && !!S?.current);
+  document.body.classList.toggle("in-lesson", v === "lesson" && !!S?.current && !TALK_HUB);
   syncCourseChrome();
   document.querySelectorAll("#tabs button").forEach((x) => x.classList.toggle("on", x.dataset.view === v));
   for (const k of ["home", "course", "lesson", "read", "record", "weak"]) $(`#view-${k}`).hidden = k !== v;
@@ -9962,7 +9970,7 @@ function switchView(v) {
   if (v === "record") renderRecord();
   if (v === "weak") renderWeak();
 }
-$("#tabs").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b && S) switchView(b.dataset.view); });
+$("#tabs").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b || !S) return; if (b.dataset.view === "lesson") openTalkHome(); else switchView(b.dataset.view); });
 
 // 배포판에서는 머리의 이름을 누르면 관리자 대시보드로 돌아간다
 if (IS_REMOTE) {
