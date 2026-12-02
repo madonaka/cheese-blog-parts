@@ -1298,7 +1298,21 @@ function renderLessonHead() {
   }
   const lv = M.LEVELS[c.level - 1];
   const faceOn = lessonFaceOn();
-  const faceBtn = el("button", { class: "mini lh-face" + (faceOn ? " on" : ""), title: "보이스 파트너 바 켜기/끄기", onclick: () => { setPref("lessonFace", faceOn ? "0" : "1"); renderLessonHead(); } }, "🎧 파트너");
+  // 머리를 줄임(사용자 평 12/2: 「들어가면 뭐가 뭔지 너무 복잡하고 나가는 방법도 복잡하다」).
+  // 나가는 길은 「나가기」 하나(누르면 끝내고 결과 보기 / 나중에 이어서 하기). 할 일은 지금 것 한 줄만 보이고 누르면 전부 펼쳐짐
+  const goals = c.goals || [];
+  const curGoal = goals.find((g) => !g.done);
+  const doneN = goals.filter((g) => g.done).length;
+  const goalBox = goals.length || (c.missions || []).length
+    ? el("details", { class: "lh-goalbox", open: LH_GOAL_OPEN, ontoggle: (ev) => { LH_GOAL_OPEN = ev.target.open; } },
+        el("summary", {},
+          el("span", { class: "lh-goal-tag" }, goals.length ? `🎯 할 일 ${Math.min(doneN + 1, goals.length)}/${goals.length}` : "🎯 도전"),
+          el("b", {}, curGoal ? curGoal.text_ko : goals.length ? "다 했어요. 끝내기를 누르면 결과가 나와요" : "눌러서 보기"),
+          el("i", {}, "▾")),
+        goals.length ? el("div", { class: "goals" }, goals.map((g, i) => el("span", { class: "goal" + (g.done ? " done" : "") }, `${g.done ? "✓" : i + 1} ${g.text_ko}`))) : null,
+        (c.missions || []).length ? el("div", { class: "missions" }, c.missions.map((m) =>
+          el("span", { class: "mission" + (m.n >= m.goal ? " done" : "") }, (m.n >= m.goal ? "✓ " : "") + m.text, m.goal > 1 ? el("em", {}, `${Math.min(m.n, m.goal)}/${m.goal}`) : null))) : null)
+    : null;
   let coachNode = null;
   if (faceOn) {
     const lastMe = [...(c.display || [])].reverse().find((x) => x.role === "me");
@@ -1317,17 +1331,17 @@ function renderLessonHead() {
         el("b", {}, c.scenario ? c.scenario.title : M.MODES[c.mode].name),
         el("span", {}, (c.scenario ? "목표: " + c.scenario.goal + " · " : "") + lv.name + (c.twist ? " · 반전: " + c.twist : "") + (c.cost ? ` · 이번 수업 $${c.cost.toFixed(3)}` : ""))),
       el("div", { class: "score" }, el("b", {}, c.score || 0), el("span", {}, c.combo >= 2 ? `🔥 ${c.combo}콤보` : "")),
-      faceBtn,
       el("div", { class: "lh-btns" },
-        CR?.inTalk
-          ? el("button", { class: "mini", title: "수업은 그대로 두고 코스로", onclick: () => { COURSE_AWAY = false; switchView("course"); } }, "‹ 코스")
-          : el("button", { class: "mini", title: "수업은 그대로 두고 홈으로", onclick: () => switchView("home") }, "‹ 홈"),
-        el("button", { class: "mini end", onclick: () => $("#endBtn").click() }, "끝내기"))),
+        el("button", { class: "mini end", onclick: () => { LH_EXIT_OPEN = !LH_EXIT_OPEN; renderLessonHead(); } }, LH_EXIT_OPEN ? "닫기" : "나가기"))),
+    // 나가는 길은 이 단추 하나. 누르면 두 가지 가운데 고름
+    LH_EXIT_OPEN ? el("div", { class: "lh-exit" },
+      el("button", { class: "primary", style: "margin-top:0", onclick: () => { LH_EXIT_OPEN = false; endLesson(); } }, c.turns ? "끝내고 결과 보기" : "그냥 끝내기"),
+      el("button", { class: "secondary", onclick: () => { LH_EXIT_OPEN = false; if (CR?.inTalk) { COURSE_AWAY = false; switchView("course"); } else switchView("home"); } }, "나중에 이어서 하기"),
+      el("div", { class: "note" }, c.turns ? "「나중에 이어서」를 누르면 대화가 그대로 남아, 회화 탭에 다시 오면 이어집니다." : "아직 한 마디도 안 했어요.")) : null,
     coachNode,
-    (c.goals || []).length ? el("div", { class: "goals" }, c.goals.map((g, i) => el("span", { class: "goal" + (g.done ? " done" : "") }, `${g.done ? "✓" : i + 1} ${g.text_ko}`))) : null,
-    el("div", { class: "missions" }, (c.missions || []).map((m) =>
-      el("span", { class: "mission" + (m.n >= m.goal ? " done" : "") }, (m.n >= m.goal ? "✓ " : "") + m.text, m.goal > 1 ? el("em", {}, `${Math.min(m.n, m.goal)}/${m.goal}`) : null))));
+    goalBox);
 }
+let LH_GOAL_OPEN = false, LH_EXIT_OPEN = false;
 
 // ---------- 한 장씩 보기: ① 상대 말 → (내 답) → ② 바로 교정 → ③ 고쳐 말하기·발음 확인 → 다음 장 ----------
 let LV = localStorage.getItem("lessonView") || "page"; // page | chat
@@ -1954,13 +1968,16 @@ function renderLesson() {
       [{ key: "random", name: "🎲 랜덤 회화" }, ...(M?.STYLES || [])].map((st) =>
         el("button", { class: "gen tile", onclick: () => start("talk", st.key === "random" ? "random" : "gen:" + st.key) },
           el("b", {}, st.name),
-          el("span", {}, st.key === "random" ? "상황·분위기 무작위" : "1:1 원어민 보이스 대화"),
+          el("span", { class: "talk-tile-hint" }, st.key === "random" ? "장면을 알아서 골라 줘요" : (st.hint || "")),
           el("i", { class: "tile-emoji" }, tileEmoji(st.key)))));
     feed.append(
       el("div", { style: "display:flex;flex-direction:column;gap:10px;width:100%" },
-        el("div", { class: "h", style: "margin-top:2px" }, "▶ 방금 하던 학습 이어하기"),
-        ...cards,
-        el("div", { class: "h", style: "margin-top:6px" }, "💬 1:1 AI 자유 회화 바로 시작"),
+        // 이 탭이 무엇을 하는 곳인지 한 장으로(코스·단어장 이어하기 단추는 홈과 각 탭에 있어 여기서는 뺌)
+        el("div", { class: "card talk-intro" },
+          el("b", {}, "💬 AI와 자유 회화"),
+          el("p", {}, "배운 말을 실제 대화로 써 보는 곳이에요. 장면을 고르면 AI가 상대역을 맡고, 한 마디 할 때마다 바로 고쳐 줘요."),
+          el("p", { class: "note" }, "대화 중에 오른쪽 위 「나가기」를 누르면 끝내고 결과를 보거나, 나중에 이어서 할 수 있어요.")),
+        el("div", { class: "h", style: "margin-top:2px" }, "장면 고르기"),
         quickStyles,
         lastSess ? el("button", { class: "recent-log-bar", style: "width:100%", onclick: () => openLog(lastSess) },
           el("div", {},
