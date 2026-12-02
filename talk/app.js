@@ -8828,11 +8828,30 @@ function fitCardToScreen(card) {
     const se = document.scrollingElement; if (se) se.scrollTop = 0;
     const tabs = $("#tabs");
     const bottom = tabs && getComputedStyle(tabs).display !== "none" ? tabs.getBoundingClientRect().top : innerHeight;
-    card.style.height = Math.max(340, Math.floor(bottom - card.getBoundingClientRect().top - 12)) + "px";
+    card.style.height = Math.max(300, Math.floor(bottom - card.getBoundingClientRect().top - 12)) + "px";
+    // 아주 낮은 화면: 보기가 다 안 들어오면 문제 쪽(이름표·작은 글)을 줄여서 보기를 다 보이게
+    const sc = card.querySelector(".les-quiz-scroll");
+    if (sc && sc.scrollHeight - sc.clientHeight > 2) card.classList.add("rv-tight");
   };
   fit(); // 넣자마자 한 번(화면이 가려져 있으면 rAF 가 안 돌아서), 그리고 그린 뒤 한 번 더
   requestAnimationFrame(fit);
   setTimeout(fit, 120);
+}
+// 답한 뒤 정답·해설이 카드 밖으로 밀려 가려지지 않게 함(화면이 낮은 폰에서 잘린다는 사용자 지적 12/2).
+// 자리가 모자랄 때만: ① 고르지 않은 오답 보기를 접어 자리를 만들고 ② 그래도 모자라면 해설이 보이게 카드 안을 맨 아래로 내림
+function rvRevealFit(card, grid) {
+  const sc = card.querySelector(".les-quiz-scroll");
+  if (!sc) return;
+  const over = () => sc.scrollHeight - sc.clientHeight > 2;
+  const run = () => {
+    if (!card.isConnected || !over()) return;
+    grid.querySelectorAll("button").forEach((b) => { if (!b.classList.contains("ok") && !b.classList.contains("bad")) b.style.display = "none"; });
+    if (!over()) return;
+    card.classList.add("rv-tight"); // 문제 글씨와 위쪽 여백을 줄임
+    if (over()) sc.scrollTop = sc.scrollHeight;
+  };
+  run();
+  setTimeout(run, 60);
 }
 // 조용히 복습의 문형(문법) 문제: 빈칸에 들어갈 꼴 고르기 / 바른 문장 고르기
 function rvGramCard(root, head, x, idx, go) {
@@ -8854,6 +8873,7 @@ function rvGramCard(root, head, x, idx, go) {
       if (!ok) b.classList.add("bad");
       reveal.hidden = false;
       nextB.disabled = false;
+      rvRevealFit(card, grid);
       if (ok) VS_AUTO_TIMER = setTimeout(() => { VS_AUTO_TIMER = null; if (VS.phase === "rv" && VS.i === idx) go(idx + 1); }, 1400);
     };
     return b;
@@ -8899,6 +8919,7 @@ function rvSilentCard(root, head, x, idx, go) {
       if (!ok) b.classList.add("bad");
       reveal.hidden = false;
       nextB.disabled = false;
+      rvRevealFit(card, grid);
       // 맞으면 1초 뒤 스스로 다음(누를 것 없음). 틀리면 정답을 읽고 카드 아무 데나 누르면 다음
       if (ok) VS_AUTO_TIMER = setTimeout(() => { VS_AUTO_TIMER = null; if (VS.phase === "rv" && VS.i === idx) go(idx + 1); }, 1000);
     };
