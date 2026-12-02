@@ -52,7 +52,9 @@ function goBack() {
     stopSpeak(); VS = { phase: "hub" }; renderWeak(); return true;
   }
   if (v === "course") {
+    if (CR?.study && !COURSE_AWAY) { closeStudy(); return true; }
     if (CR && !COURSE_AWAY) { stopLecture(); stopSpeak(); stopLines(); COURSE_AWAY = true; renderCourse(); return true; }
+    if (CLIST) { CLIST = false; renderCourse(); return true; }
     if (PL) { PL = null; renderCourse(); return true; }
     if (PICK) { PICK = null; renderCourse(); return true; }
   }
@@ -2460,9 +2462,23 @@ function renderRecord() {
 const CR_KEY = LANG === "en" ? "course_run_en" : "course_run";
 let CR = JSON.parse(localStorage.getItem(CR_KEY) || "null"); // { key, day(=회차), step, score, pkg, review, plan, answers, graded, i, blitz }
 const saveCR = () => localStorage.setItem(CR_KEY, JSON.stringify(CR));
+// 문형 목록에서 연 「문형만 보기」(CR.study). 그동안 하던 회차는 CR_HOLD_KEY 에 치워 두었다가 나올 때 되돌림.
+// 앱을 닫았다 열거나 다른 탭으로 가면 문형만 보기는 버리고 하던 회차로 돌아감
+const CR_HOLD_KEY = CR_KEY + "_hold";
+function dropStudy() {
+  if (!CR?.study) return;
+  let hold = null;
+  try { hold = JSON.parse(localStorage.getItem(CR_HOLD_KEY) || "null"); } catch {}
+  localStorage.removeItem(CR_HOLD_KEY);
+  CR = hold;
+  saveCR();
+}
+dropStudy();
+let CLIST = false; // 코스 화면에서 「회차별 문형」 목록을 보고 있음
 let TOEIC_TIMER = null;
 const stopToeicTimer = () => { if (TOEIC_TIMER) { clearInterval(TOEIC_TIMER); TOEIC_TIMER = null; } };
 const stepsOf = () => {
+  if (CR?.study) return [["lecture", "🎯 문형 수업"]];
   if (CR?.pkg?.test) {
     return CR?.pkg?.toeic?.length
       ? [["test", "주간 말하기 시험"], ["toeic", "⏱ 토익 미니 테스트"], ["talk", "미니 회화"], ["done", "완료"]]
@@ -2560,10 +2576,8 @@ function canDoCard(courseKey, co = null) {
           el("em", {}, unlockedN >= 6 ? "6가지 졸업 목표 모두 달성!" : `지금 단계 목표 (${unlockedN}/6 달성 · 유닛 ${curIdx * 4 + 1}~${Math.min(syl.totalUnits, (curIdx + 1) * 4)})`),
           el("span", {}, curTxt))),
       el("details", { class: "roadmap-det" },
-        el("summary", {}, `졸업 후 가능한 대화 6가지 & ${syl.totalUnits}유닛 로드맵`),
-        el("ul", { class: "cando-list", style: "margin-top:8px" }, items),
-        el("div", { class: "sub-h", style: "margin-top:12px" }, `📚 전체 ${syl.totalUnits}유닛 커리큘럼`),
-        roadmapList));
+        el("summary", {}, "졸업 후 가능한 대화 6가지"),
+        el("ul", { class: "cando-list", style: "margin-top:8px" }, items)));
   }
 
   // 반 고르기(PICK) 미리보기 화면에서는 6가지 Can-do를 바로 펼쳐 확신을 줌
@@ -2622,7 +2636,7 @@ function renderCourse() {
   stopToeicTimer();
   syncCourseChrome();
   const root = $("#view-course");
-  holdScroll(root, CR && S.course && CR.key === S.course.key ? `day-${CR.step}-${CR.i}-${CR.blitz?.i ?? ""}-${CR.blitz?.done ? "d" : ""}-${CR.graded ? "g" : ""}` : PL ? `pl-${PL.i}` : PICK ? "pick" : "course-main");
+  holdScroll(root, CR && S.course && CR.key === S.course.key ? `day-${CR.step}-${CR.i}-${CR.blitz?.i ?? ""}-${CR.blitz?.done ? "d" : ""}-${CR.graded ? "g" : ""}` : PL ? `pl-${PL.i}` : PICK ? "pick" : CLIST ? "course-list" : "course-main");
   if (CR && S.course && CR.key === S.course.key && S.course.v === 2 && !COURSE_AWAY) return renderDay(root);
   if (PL) { renderPlacement(root); root.prepend(backBar(PL.check ? "4주 진단" : "진단 시험", goBack)); return; }
   const C = S.courseMeta;
@@ -2662,6 +2676,7 @@ function renderCourse() {
       perWeekPicker(async (n) => { put(root, el("div", { class: "card" }, thinkingEl("남은 회차를 짜는 중"))); try { const r = await api("/api/course/per-week", { method: "POST", body: JSON.stringify({ perWeek: n }) }); S.course = r.course; } catch (e) { toast(e.message); } renderCourse(); }));
     return;
   }
+  if (CLIST) return renderPatternList(root);
   const doneN = Object.keys(co.done).length;
   const next = co.plan.find((d) => !co.done[d.n]);
   const ws = weekStats(co);
@@ -2685,6 +2700,7 @@ function renderCourse() {
       : el("button", { class: "challenge", onclick: () => openDay(next.n) },
           el("span", { class: "ico" }, next.test ? "📝" : "▶"),
           el("div", {}, el("b", {}, `${next.n}회차 ${next.test ? "주간 시험" : "시작"}`), el("span", {}, `${next.theme_ko} · ${next.pattern}`))),
+    el("button", { class: "secondary", style: "width:100%;margin-bottom:10px", onclick: () => { CLIST = true; renderCourse(); root.scrollTop = 0; } }, "📋 회차별 문형 목록 · 복습과 미리 공부"),
     canDoCard(co.key, co),
     lastCheck ? el("div", { class: "card" }, el("div", { class: "note" }, `지난 진단 ${lastCheck.total}/60점${co.baseline != null ? ` · 처음 ${co.baseline}점에서 ${lastCheck.total - co.baseline >= 0 ? "+" : ""}${lastCheck.total - co.baseline}` : ""}`)) : null,
     el("div", { class: "h" }, `이번 4주 · ${block.from}~${block.to}회차`),
@@ -2700,6 +2716,62 @@ function renderCourse() {
       el("button", { class: "secondary", onclick: () => { const box = perWeekPicker(async (n) => { try { const r = await api("/api/course/per-week", { method: "POST", body: JSON.stringify({ perWeek: n }) }); S.course = r.course; toast(`주 ${n}회로 바꿨어요`); } catch (e) { toast(e.message); } renderCourse(); }, co.perWeek); root.append(box); box.scrollIntoView({ behavior: "smooth" }); } }, `주 ${co.perWeek}회 · 바꾸기`),
       el("button", { class: "secondary", onclick: async () => { if (!confirm(`${co.name}을 1회차부터 최신 업데이트 커리큘럼·자료로 새로 시작할까요?\n(기존 XP·단어장·성적표 기록은 그대로 유지돼요)`)) return; await beginCourse(co.key, co.perWeek); } }, "🔄 1회차부터 새로"),
       el("button", { class: "secondary", onclick: async () => { if (!confirm("코스를 그만두고 반을 다시 고를까요? (지난 기록은 남아요)")) return; await api("/api/course/quit", { method: "POST", body: "{}" }); S.course = null; CR = null; saveCR(); renderCourse(); } }, "반 바꾸기")));
+}
+
+// 회차별 문형 목록: 이 반에서 배우는 문형을 회차 차례로 한눈에. 줄을 누르면 그 회차의 문형 수업만 따로 엶
+// (끝낸 회차는 복습, 아직 안 한 회차는 미리 공부). 주간 시험 줄과, 아직 회차가 안 정해진 뒤쪽 문형은 보기만 함
+function renderPatternList(root) {
+  const co = S.course;
+  const next = co.plan.find((d) => !co.done[d.n]);
+  const lessons = co.plan.filter((d) => !d.test);
+  const doneCnt = lessons.filter((d) => co.done[d.n]).length;
+  const planned = new Set(co.plan.filter((d) => d.unitNo).map((d) => d.unitNo));
+  const later = (S.courseMeta?.SYLLABUS?.[co.key]?.units || []).filter((u) => !planned.has(u.unitNo));
+  const body = (d) => el("div", { class: "rm-body" }, el("b", { lang: LANG }, d.pattern), el("span", {}, `${d.pattern_ko} · ${d.theme_ko}`));
+  const row = (d) => {
+    const done = !!co.done[d.n];
+    const no = el("span", { class: "rm-no" }, done ? "✓" : String(d.n));
+    if (d.test) return el("div", { class: "pl-row test" + (done ? " done" : "") }, no, el("div", { class: "rm-body" }, el("span", {}, d.theme_ko)));
+    return el("button", { type: "button", class: "pl-row" + (done ? " done" : "") + (d.n === next?.n ? " now" : ""), onclick: () => openStudy(d.n) },
+      no, body(d), el("span", { class: "pl-act" }, done ? "복습" : "미리 공부"));
+  };
+  put(root,
+    backBar("회차별 문형", () => { CLIST = false; renderCourse(); }),
+    el("div", { class: "card pl-card" },
+      el("div", { class: "pl-head" }, el("b", {}, co.name), el("span", {}, `${doneCnt}/${lessons.length}회차 끝냄`)),
+      el("div", { class: "note" }, "줄을 누르면 그 회차의 문형 수업만 따로 열려요. 끝낸 회차는 복습, 아직 안 한 회차는 미리 공부예요."),
+      el("div", { class: "pl-list" }, co.plan.map(row))),
+    later.length ? [
+      el("div", { class: "h" }, "그다음에 배울 문형"),
+      el("div", { class: "card pl-card" },
+        el("div", { class: "note" }, "지금 4주를 끝내고 진단을 보면 회차가 정해져요."),
+        el("div", { class: "pl-list" }, later.map((u) => el("div", { class: "pl-row later" }, el("span", { class: "rm-no" }, "·"), body(u))))),
+    ] : null);
+}
+// 그 회차의 문형 수업만 따로 열기. 하던 회차가 있으면 치워 두었다가 나올 때 되돌림. 코스 진행·점수·완료 기록은 건드리지 않음
+async function openStudy(n) {
+  const root = $("#view-course");
+  const fresh = !S.course.done[n];
+  put(root, el("div", { class: "card" }, thinkingEl(fresh ? `${n}회차 문형을 준비하는 중 (처음 열 때 20초쯤)` : `${n}회차 문형을 불러오는 중`)));
+  try {
+    const r = await api("/api/course/package", { method: "POST", body: JSON.stringify({ n, peek: true }) });
+    if (currentView !== "course") return;
+    if (CR && !CR.study) localStorage.setItem(CR_HOLD_KEY, JSON.stringify(CR));
+    CR = { key: S.course.key, day: n, step: 0, score: 0, pkg: r.pkg, review: [], plan: r.plan, i: 0, answers: [], graded: null, sv: 2, study: true };
+    saveCR();
+    COURSE_AWAY = false;
+    CR_LEC_ERR = ""; CR_LES_ERR = "";
+    renderCourse();
+  } catch (e) { toast(e.message); renderCourse(); }
+}
+function closeStudy() {
+  clearTimeout(CR_LES_TIMER); stopLecture(); stopSpeak(); stopMyAudio(); stopLines();
+  if (rec) { try { rec.abort(); } catch {} }
+  dropStudy();
+  COURSE_AWAY = true; // 치워 둔 회차가 있어도 곧바로 그 회차로 들어가지 않고 목록으로
+  CLIST = true;
+  renderCourse();
+  $("#view-course").scrollTop = 0;
 }
 
 async function beginCourse(key, perWeek) {
@@ -3726,6 +3798,16 @@ function renderDay(root) {
   }
   if (CR.step >= steps.length) CR.step = steps.length - 1;
   if (CR.step < 0) CR.step = 0;
+  if (CR.study) {
+    const body = el("div");
+    put(root,
+      el("div", { class: "day-head slim" },
+        el("button", { class: "back-btn", onclick: closeStudy }, "‹ 목록"),
+        el("b", { class: "study-title" }, `${CR.day}회차 · ${S.course?.done?.[CR.day] ? "문형 복습" : "문형 미리 공부"}`)),
+      body);
+    stepLecture(body);
+    return;
+  }
   const [key, stepTitle] = steps[CR.step] || ["done", "완료"];
   const p = CR.pkg;
   const doneMap = CR.stepDone || {};
@@ -3836,7 +3918,7 @@ function stepEnLesson(body) {
   body.className = "";
   // 폰에 남아 있는 예전 판(v5 미만: 그날 익힌 말 밖의 낱말도 씀, 낱말 도움 없음)은 쓰지 않고 새로 받음
   const L = Number(CR.pkg.lecture?.v || 0) >= 8 ? CR.pkg.lecture?.lesson : null;
-  fetchEnChains(false); // 4단계에서 쓸 문장을 미리 받아 둠
+  if (!CR.study) fetchEnChains(false); // 4단계에서 쓸 문장을 미리 받아 둠
   // 수업 화면은 화면 높이를 꽉 채워 고정: 머리(문형) · 할 일 한 줄 · 카드(남는 높이 전부) · 이전/건너뛰기. 어느 화면에서도 단추 자리가 같음
   if (L) body.className = "step-fill-body les-fill";
   if (!L) {
@@ -3846,11 +3928,11 @@ function stepEnLesson(body) {
         el("p", { class: "note", style: "margin-top:6px" }, CR_LES_ERR),
         el("div", { class: "row-btns", style: "margin-top:14px" },
           el("button", { class: "primary", style: "margin-top:0", onclick: () => { fetchEnLesson(false); renderCourse(); } }, "다시 불러오기"),
-          el("button", { class: "secondary", onclick: nextStep }, "건너뛰기 →"))));
+          el("button", { class: "secondary", onclick: CR.study ? closeStudy : nextStep }, CR.study ? "목록으로" : "건너뛰기 →"))));
       return;
     }
     put(body, el("div", { class: "card" }, thinkingEl("문형 수업을 준비하는 중 (처음 한 번 · 5초쯤)")),
-      el("div", { class: "row-btns", style: "margin-top:8px" }, el("button", { class: "secondary", onclick: nextStep }, "건너뛰기 →")));
+      el("div", { class: "row-btns", style: "margin-top:8px" }, el("button", { class: "secondary", onclick: CR.study ? closeStudy : nextStep }, CR.study ? "목록으로" : "건너뛰기 →")));
     fetchEnLesson(false);
     return;
   }
@@ -3906,10 +3988,12 @@ function stepEnLesson(body) {
         last ? [el("div", { class: "note", style: "margin-top:6px" }, "오늘은 이만큼 길게 말했어요."),
           el("div", { class: "les-final" }, last.en), el("div", { class: "note" }, last.ko), el("div", { class: "spk-compare" }, sp)] : null,
         // 여기서 끝이 아니라는 것을 알려 줌(사용자 평: 「익숙해지기 전에 끝나는 것 같다」). 반복은 다음 두 단계가 맡음
-        el("div", { class: "les-next-note" }, hasPatternStep()
+        CR.study ? null : el("div", { class: "les-next-note" }, hasPatternStep()
           ? "틀은 여기까지예요. 이제 패턴 연습과 집중 스피킹에서 이 문형을 스무 번 넘게 더 말하면서 입에 붙여요."
           : "틀은 여기까지예요. 이제 집중 스피킹에서 이 문형을 스무 번쯤 더 말하면서 입에 붙여요.")),
-      el("button", { class: "primary", onclick: nextStep }, `다음: ${stepsOf()[CR.step + 1]?.[1] || "다음 단계"} ▶`),
+      CR.study
+        ? el("button", { class: "primary", onclick: closeStudy }, "목록으로 ▶")
+        : el("button", { class: "primary", onclick: nextStep }, `다음: ${stepsOf()[CR.step + 1]?.[1] || "다음 단계"} ▶`),
       el("div", { class: "row-btns", style: "margin-top:8px" },
         el("button", { class: "secondary", onclick: () => go(0) }, "처음부터 다시"),
         // 더 하고 싶을 때: 같은 문형, 새 문장으로 수업을 다시 만듦(5초쯤)
@@ -9948,7 +10032,7 @@ $("#endBtn").addEventListener("click", () => {
 // ---------- 탭 ----------
 let currentView = "home";
 function switchView(v) {
-  if (v !== "course") { stopLecture(); stopToeicTimer(); }
+  if (v !== "course") { stopLecture(); stopToeicTimer(); dropStudy(); }
   currentView = v;
   document.body.classList.toggle("in-lesson", v === "lesson" && !!S?.current && !TALK_HUB);
   syncCourseChrome();
