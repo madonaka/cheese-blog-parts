@@ -1127,48 +1127,46 @@ function renderHome() {
   const cont = S.current ? el("button", { class: "challenge", onclick: openTalkLive },
     el("span", { class: "ico" }, "▶"), el("div", {}, el("b", {}, "하던 수업 이어 하기"), el("span", {}, S.current.scenario?.title || M.MODES[S.current.mode].name))) : null;
 
-  const nd = S.course?.v === 2 ? S.course.plan.find((d) => !S.course.done[d.n]) : null;
-  const wsH = S.course?.v === 2 ? weekStats(S.course) : null;
-  const courseCard = el("button", { class: "challenge course-cta", onclick: () => switchView("course") },
-    el("span", { class: "ico" }, "📅"),
-    el("div", {}, el("b", {}, !S.course ? `${LNAME} 코스 시작하기` : S.course.v !== 2 ? "코스 방식이 바뀌었어요 · 주 횟수 정하기" : nd ? `${S.course.name} ${nd.n}회차${nd.test ? " 주간 시험" : ""} · 이번 주 ${wsH.now}/${S.course.perWeek}` : `${S.course.name} 4주 끝 · 진단 보기`),
-      el("span", {}, !S.course ? "진단 시험으로 반을 정하고 주 몇 회 목표로" : nd ? `${nd.theme_ko} · ${nd.pattern}` : "처음 점수와 견줘 보세요")));
-  const challenge = el("button", { class: "challenge", onclick: () => start("talk", "random") },
-    el("span", { class: "ico" }, "🎲"),
-    el("div", {}, el("b", {}, "오늘의 랜덤 도전"), el("span", {}, "상황과 반전을 무작위로 뽑아요. 무엇이 나올지 몰라요.")));
+  // 오늘 할 것 세 줄: 누르면 바로 그 일로 들어감(12/2: 홈에서 수업까지 두 번 눌러야 했고, 타일 네 개는 아래 탭과 같은 곳이었음)
+  const co = S.course?.v === 2 ? S.course : null;
+  const nd = co ? co.plan.find((d) => !co.done[d.n]) : null;
+  const wsH = co ? weekStats(co) : null;
+  const doneToday = co ? Object.entries(co.done || {}).filter(([, v]) => v?.date === S.today).map(([n]) => Number(n)) : [];
+  const running = !!(CR && co && nd && CR.key === co.key && !CR.study && CR.day === nd.n);
+  const goLesson = () => {
+    if (!co || !nd || CR?.study) return switchView("course");
+    COURSE_AWAY = false;
+    switchView("course");
+    openDay(nd.n);
+  };
+  const todo = (cls, ico, title, sub, onclick) => el("button", { class: "challenge todo " + cls, onclick }, el("span", { class: "ico" }, ico), el("div", {}, el("b", {}, title), el("span", {}, sub)));
+  const lessonDone = doneToday.length > 0 && !running;
+  const courseCard = !S.course ? todo("course-cta", "📅", `${LNAME} 코스 시작하기`, "진단 시험으로 반을 정하고 주 몇 회 목표로", goLesson)
+    : !co ? todo("course-cta", "📅", "코스 방식이 바뀌었어요 · 주 횟수 정하기", "눌러서 정해 주세요", goLesson)
+    : !nd ? todo("course-cta", "📅", `${co.name} 4주 끝 · 진단 보기`, "처음 점수와 견줘 보세요", goLesson)
+    : lessonDone ? todo("done", "✓", `오늘 수업 끝 (${doneToday.join("·")}회차) · 이번 주 ${wsH.now}/${co.perWeek}`, `더 하려면 눌러요 · 다음은 ${nd.n}회차${nd.test ? " 주간 시험" : ""}`, goLesson)
+    : todo("course-cta", running ? "▶" : "📅",
+        running ? `${co.name} ${nd.n}회차 이어 하기` : `${co.name} ${nd.n}회차${nd.test ? " 주간 시험" : ""} 시작`,
+        running ? `${stepsOf().length}단계 중 ${Math.min(CR.step + 1, stepsOf().length)}단계 · ${nd.pattern}` : `${nd.theme_ko} · ${nd.pattern} · 이번 주 ${wsH.now}/${co.perWeek}`, goLesson);
 
-  const modes = el("div", { class: "modes" }, Object.entries(M.MODES).map(([k, m]) =>
-    el("button", { class: "mode" + (pick.mode === k ? " on" : ""), onclick: () => { pick.mode = k; renderHome(); } }, el("b", {}, m.name), el("span", {}, m.desc))));
+  // 복습함: 오늘 몇 개인지는 복습함 자료를 받아야 알 수 있어 뒤에서 한 번 받아 옴
+  if (!RV && !HOME_RV_TRIED) { HOME_RV_TRIED = true; rvLoad(true); }
+  const rvN = RV?.today?.count || 0;
+  const reviewRow = rvN
+    ? todo("", "📒", `복습 ${rvN}개 · 약 ${Math.max(1, Math.round((rvN * 15) / 60))}분`, "배운 말을 잊을 만할 때 다시 만나요", () => { switchView("weak"); startReview(0); })
+    : todo(RV?.today?.done ? "done" : "", RV?.today?.done ? "✓" : "📒", RV?.today?.done ? `오늘 복습 끝 (${RV.today.done}개)` : "복습함", RV ? (RV.today?.done ? "내일 다시 만나요" : "오늘 복습할 것이 아직 없어요") : "불러오는 중…", () => switchView("weak"));
 
-  const levels = el("div", {},
-    el("div", { class: "levels" }, M.LEVELS.map((l) => el("button", { class: pick.level === l.n ? "on" : "", onclick: () => setLevel(l.n) }, l.n))),
-    el("div", { class: "level-desc" }, M.LEVELS[pick.level - 1].name + " · 답 " + M.LEVELS[pick.level - 1].minLen + "자 이상 목표"));
-
-  let startArea;
-  if (pick.mode === "talk") {
-    const cats = [...new Set(M.SCENARIOS.map((s) => s.cat))];
-    if (!cats.includes(pick.cat)) pick.cat = cats[0];
-    startArea = el("div", {},
-      el("div", { class: "gen-grid" }, [{ key: "random", name: "아무거나" }, ...M.STYLES].map((st) =>
-        el("button", { class: "gen tile", onclick: () => start("talk", "gen:" + st.key) }, el("b", {}, st.name), el("span", {}, st.key === "random" ? "분위기까지 무작위" : "매번 새 장면"), el("i", { class: "tile-emoji" }, tileEmoji(st.key))))),
-      el("details", { class: "fixed-scenes" }, el("summary", {}, `기본 상황 ${M.SCENARIOS.length}가지에서 고르기`),
-      el("div", { class: "chips" }, cats.map((c) => el("button", { class: "chip" + (pick.cat === c ? " on" : ""), onclick: () => { pick.cat = c; renderHome(); } }, c))),
-      el("div", { class: "scenes" }, M.SCENARIOS.filter((s) => s.cat === pick.cat).map((s) =>
-        el("button", { class: "scene tile", onclick: () => start("talk", s.id) }, el("small", {}, s.cat), el("b", {}, s.title), el("span", {}, "목표: " + s.goal), el("i", { class: "tile-emoji" }, tileEmoji(s.id)))))));
-  } else if (pick.mode === "video") {
-    startArea = videoStartArea();
-  } else {
-    startArea = el("button", { class: "primary", onclick: () => start(pick.mode) }, `${M.MODES[pick.mode].name} 시작`);
-  }
-
-  // 개인 기록
-  const best = (mode) => { const a = S.sessions.filter((s) => s.mode === mode); return a.length ? Math.max(...a.map((s) => s.avg)) : null; };
-  const grads = S.weak.filter((w) => w.mastered).length;
-  const open = S.weak.length - grads;
-  const stats = el("div", { class: "stats" },
-    el("div", { class: "stat" }, el("b", {}, best("talk") ?? "-"), el("span", {}, "회화 최고 평균")),
-    el("div", { class: "stat" }, el("b", {}, S.sessions.length ? Math.max(...S.sessions.map((s) => s.bestCombo || 0)) : "-"), el("span", {}, "최장 콤보")),
-    el("div", { class: "stat" }, el("b", {}, `${grads}/${S.weak.length}`), el("span", {}, `약점 졸업 (남은 ${open})`)));
+  // 듣기: 코스에서 배운 말이 다시 나오는 1분 듣기. 만들어 둔 것이 있으면 그것부터
+  const heardToday = (S.listenings || []).some((x) => x.date === S.today);
+  const listenRow = todo(heardToday ? "done" : "", heardToday ? "✓" : "🎧",
+    heardToday ? "오늘 듣기 끝" : S.course ? "오늘 듣기 · 배운 말로 1분" : "오늘 듣기 · 1분",
+    heardToday ? "더 들으려면 눌러요" : S.course ? "막 배운 문형과 낱말이 다른 장면에서 다시 나와요" : "지금 단계에 맞는 짧은 듣기",
+    () => {
+      RM = "listen"; localStorage.setItem("readMode", "listen");
+      const ready = LS.phase === "ready" || (LS.phase === "idle" && S.listening);
+      switchView("read");
+      if (!heardToday && !ready && LS.phase === "idle" && !LS.loading) fetchListening(true);
+    });
 
   const regName = (REGISTERS.find(([k]) => k === pick.register) || REGISTERS[0])[1];
   const setBar = el("button", { class: "set-bar", onclick: openSettingsModal },
@@ -1177,43 +1175,14 @@ function renderHome() {
       el("span", {}, `${regName} · ${speedMul()}× · ${envOf().name} · 자막 ${showSub ? "항상" : "가림"}${autoSend ? " · 자동전송" : ""} · 목표 ${goal}점`)),
     el("em", {}, "바꾸기 ›"));
 
-  // 종합 어학원 4대 핵심 허브 (홈 전면 2×2 배치: 듣기·읽기 / 단어장·시험 / 1:1 회화 / 코스·집중 스피킹)
-  const listenCnt = (S.listenings || []).length;
-  const readCnt = (S.readings || []).length;
-  const academyGrid = el("div", { class: "acad-grid" },
-    el("button", { class: "acad-card", onclick: () => switchView("read") },
-      el("div", { class: "ac-top" }, el("span", { class: "ac-ico" }, "🎧"), el("span", { class: "ac-tag" }, `듣${listenCnt}·읽${readCnt}`)),
-      el("b", {}, "듣기 · 읽기"),
-      el("span", {}, "AI 상황 맞춤 청해 · 소리 낭독")),
-    el("button", { class: "acad-card", onclick: () => switchView("weak") },
-      el("div", { class: "ac-top" }, el("span", { class: "ac-ico" }, "📒"), el("span", { class: "ac-tag" }, "하루 20개")),
-      el("b", {}, "복습함"),
-      el("span", {}, "배운 말을 잊을 만할 때 다시 · 단추 하나")),
-    el("button", { class: "acad-card", onclick: openTalkHome },
-      el("div", { class: "ac-top" }, el("span", { class: "ac-ico" }, "💬"), el("span", { class: "ac-tag" }, `${S.sessions.length}회`)),
-      el("b", {}, "1:1 자유 회화"),
-      el("span", {}, "장면을 골라 AI와 대화")),
-    el("button", { class: "acad-card", onclick: () => switchView("course") },
-      el("div", { class: "ac-top" }, el("span", { class: "ac-ico" }, LANG === "en" ? "📝" : "⚡"), el("span", { class: "ac-tag" }, nd ? `${nd.n}회차` : "정규반")),
-      el("b", {}, LANG === "en" ? "집중 스피킹 · 토익" : "집중 스피킹 · 코스"),
-      el("span", {}, LANG === "en" ? "직강·스피킹·Part 2~7·Q&A" : "문형 수업·바꿔 말하기·Q&A")));
-
-  const lastSess = S.sessions.length ? S.sessions[S.sessions.length - 1] : null;
-  const recentLogBar = lastSess ? el("button", { class: "recent-log-bar", onclick: () => openLog(lastSess) },
-    el("div", {},
-      el("b", {}, `📝 직전 AI 수업 다시 보기 · ${lastSess.title}`),
-      el("span", {}, `${lastSess.date} · 평균 ${lastSess.avg}점 · 교정·모범 문장 복습`)),
-    el("span", { class: "mini" }, "기록 ›")) : null;
-
-  put(root, 
-    idcard,
+  put(root,
     !S.hasKey ? el("div", { class: "err-msg", style: "margin-left:0" }, ".env 에 ANTHROPIC_API_KEY 가 없어서 수업을 할 수 없어요.") : null,
-    courseCard, cont,
-    el("div", { class: "h" }, "🎓 어학원 4대 영역 균형 학습"),
-    // 홈은 오늘 할 것과 네 갈래 들머리만. 자유 회화를 고르는 것(장면·단계·영상 수업·직전 수업 다시 보기)은 회화 탭 한 곳으로 모음(사용자 평 12/2: 겹치면 과감하게 없애도 됨)
-    academyGrid, setBar
+    el("div", { class: "h", style: "margin-top:0" }, "오늘 할 것"),
+    courseCard, reviewRow, listenRow, cont,
+    idcard, setBar
   );
 }
+let HOME_RV_TRIED = false;
 
 async function setLevel(n) {
   pick.level = n;
@@ -1982,6 +1951,15 @@ function renderLesson() {
             el("span", { class: "ico" }, "▶"),
             el("div", {}, el("b", {}, "하던 대화 이어하기"), el("span", {}, `${S.current.scenario?.title || M.MODES[S.current.mode]?.name || "대화"} · ${S.current.turns || 0}마디 함`))),
           el("button", { type: "button", class: "spkc-foot-link", onclick: () => $("#endBtn").click() }, "이 대화 끝내고 결과 보기")) : null,
+        // 코스에서 끝낸 가장 최근 회차의 문형·표현으로 하는 역할극(Q&A 를 한 회차에는 수업 안에 미니 회화가 없으니 여기서 할 수 있음)
+        (() => {
+          const n = lastLessonDay();
+          if (!n) return null;
+          const d = S.course.plan[n - 1] || {};
+          return el("button", { class: "challenge", style: "width:100%", onclick: () => start("talk", "course:" + n) },
+            el("span", { class: "ico" }, "🎯"),
+            el("div", {}, el("b", {}, "배운 문형으로 대화하기"), el("span", {}, `${n}회차 · ${d.pattern || d.theme_ko || ""}`)));
+        })(),
         el("div", { class: "h", style: "margin-top:2px" }, S.current ? "새 장면으로 시작하기" : "장면 고르기"),
         quickStyles,
         el("div", { class: "h", style: "margin-top:6px" }, "단계"),
@@ -2488,8 +2466,18 @@ const stepsOf = () => {
   if (isEnFoundation()) s2.push(["pattern", "🗣️ 패턴 연습"]);
   s2.push(["drills", "⚡ 집중 스피킹"]);
   if (CR?.pkg?.toeic?.length) s2.push(["toeic", "📝 토익"]);
-  return [...s2, ["qa", "🎥 원어민 Q&A"], ["talk", "미니 회화"], ["review", "복습"], ["done", "완료"]];
+  // Q&A 와 미니 회화는 회차마다 번갈아(12/2 사용자: 「미니 회화 전에 지치고 흐름이 끊긴다」). 홀수 회차 = Q&A, 짝수 회차 = 미니 회화. 주간 시험 회차는 늘 미니 회화
+  return [...s2, isTalkDay() ? ["talk", "💬 미니 회화"] : ["qa", "🎥 원어민 Q&A"], ...((CR?.review || []).length ? [["review", "복습"]] : []), ["done", "완료"]];
 };
+// 끝낸 회차 가운데 가장 최근 것(시험 회차 빼고). 없으면 0
+function lastLessonDay() {
+  const co = S?.course;
+  if (!co || co.v !== 2) return 0;
+  return Object.keys(co.done || {}).map(Number).filter((n) => !co.plan?.[n - 1]?.test).sort((a, b) => b - a)[0] || 0;
+}
+const isTalkDay = () => Number(CR?.day || 0) % 2 === 0;
+// 다음 단계 이름(단추 글에 씀)
+const nextStepName = () => stepsOf()[(CR?.step || 0) + 1]?.[1] || "다음";
 const hasPatternStep = () => stepsOf().some(([k]) => k === "pattern");
 let CR_BLITZ_NET = { fetching: false, err: "", waiting: false };
 let CR_QA_LOADING = false;
@@ -2506,6 +2494,7 @@ function stopLecture() {
 }
 function prefetchCourseQa() {
   if (!CR || CR.pkg?.test || CR_QA_LOADING) return;
+  if (!stepsOf().some(([k]) => k === "qa")) return; // 미니 회화를 하는 회차에는 Q&A 를 만들지 않음
   if (isValidQaList(CR.pkg?.qa)) return;
   const runDay = CR.day;
   CR_QA_LOADING = true;
@@ -2649,7 +2638,7 @@ function renderCourse() {
     put(root,
       el("div", { class: "card idcard" },
         el("div", { class: "id-sub" }, `${LNAME} 코스`), el("div", { class: "id-rank" }, "검증된 24유닛 고정 커리큘럼"),
-        el("div", { class: "id-sub", style: "margin-top:6px" }, `표현·단어 → 문형 수업 → ⚡ 집중 스피킹(한 군데씩 바꿔 말하기)${LANG === "en" ? " → (토익반은 Part 2~7 + 타이머 시험)" : ""} → 원어민 Q&A → 미니 회화 → 복습. 빠짐없이 밟고 4주마다 진단으로 실력을 검증해요.`)),
+        el("div", { class: "id-sub", style: "margin-top:6px" }, `표현·단어 → 문형 수업 → ⚡ 집중 스피킹(한 군데씩 바꿔 말하기)${LANG === "en" ? " → (토익반은 Part 2~7 + 타이머 시험)" : ""} → 원어민 Q&A 또는 미니 회화(하루씩 번갈아) → 복습. 빠짐없이 밟고 4주마다 진단으로 실력을 검증해요.`)),
       el("button", { class: "challenge", onclick: () => { PL = { i: 0, answers: [] }; renderCourse(); } },
         el("span", { class: "ico" }, "📝"), el("div", {}, el("b", {}, "5분 진단 시험 보고 반 정하기"), el("span", {}, `한국어 문장 6개를 ${LNAME}로 말해요.${LANG === "en" ? " 하나도 못 해도 괜찮아요. 입문반부터 시작해요." : ""}`))),
       S.placement ? el("div", { class: "card" }, el("b", {}, "지난 진단 결과: " + (C.COURSES.find((c) => c.key === S.placement.course)?.name || "")), el("div", { class: "note" }, S.placement.comment_ko)) : null,
@@ -2782,7 +2771,7 @@ async function openStudy(n) {
     const r = await api("/api/course/package", { method: "POST", body: JSON.stringify({ n, peek: true }) });
     if (currentView !== "course") return;
     if (CR && !CR.study) localStorage.setItem(CR_HOLD_KEY, JSON.stringify(CR));
-    CR = { key: S.course.key, day: n, step: 0, score: 0, pkg: r.pkg, review: [], plan: r.plan, i: 0, answers: [], graded: null, sv: 2, study: true };
+    CR = { key: S.course.key, day: n, step: 0, score: 0, pkg: r.pkg, review: [], plan: r.plan, i: 0, answers: [], graded: null, sv: 3, study: true };
     saveCR();
     COURSE_AWAY = false;
     CR_LEC_ERR = ""; CR_LES_ERR = "";
@@ -3650,8 +3639,15 @@ function speakDrillCard({ target, reading = "", ko = "", stageLabel = "", maskMo
     const cleanTypeBtn = el("button", {
       type: "button",
       class: "spkc-foot-link",
+      hidden: localStorage.getItem("spkMore") !== "1",
       onclick: () => { if (recording) cancelRec(); typeRow.hidden = !typeRow.hidden; if (!typeRow.hidden) typed.focus(); },
     }, "⌨️ 직접 입력");
+    const moreB = el("button", { type: "button", class: "spkc-foot-link spkc-more", title: "더 보기 (직접 입력)", "aria-label": "더 보기", onclick: () => {
+      const open = cleanTypeBtn.hidden;
+      cleanTypeBtn.hidden = !open;
+      localStorage.setItem("spkMore", open ? "1" : "0");
+      if (!open) typeRow.hidden = true;
+    } }, "⋯");
 
     const liveSlot = el("div", { class: "spkc-live-slot" }, heardEl, recBar);
     const cleanCard = el("div", { class: "card spk-card spkc-card" },
@@ -3666,7 +3662,8 @@ function speakDrillCard({ target, reading = "", ko = "", stageLabel = "", maskMo
         typeRow,
         el("div", { class: "spkc-sub-links" },
           cleanTypeBtn,
-          el("button", { type: "button", class: "spkc-foot-link", onclick: () => skipB.click() }, "모르겠어요 · 정답 보기"))),
+          el("button", { type: "button", class: "spkc-foot-link", onclick: () => skipB.click() }, "모르겠어요 · 정답 보기"),
+          moreB)),
       (onPrev || onSkip) ? el("div", { class: "vt-card-nav" },
         el("button", { type: "button", disabled: !canPrev, onclick: () => { if (recording) cancelRec(); onPrev?.(); } }, "‹ 이전"),
         el("button", { type: "button", onclick: () => { if (recording) cancelRec(); onSkip?.(); } }, "건너뛰기 ›")) : null);
@@ -3775,7 +3772,7 @@ async function openDay(day) {
   put(root, el("div", { class: "card" }, thinkingEl(`${day}회차 수업을 준비하는 중 (처음 열 때 20초쯤)`)));
   try {
     const r = await api("/api/course/package", { method: "POST", body: JSON.stringify({ n: day }) });
-    CR = { key: S.course.key, day, step: 0, score: 0, pkg: r.pkg, review: r.review, plan: r.plan, i: 0, answers: [], graded: null, sv: 2 };
+    CR = { key: S.course.key, day, step: 0, score: 0, pkg: r.pkg, review: r.review, plan: r.plan, i: 0, answers: [], graded: null, sv: 3 };
     saveCR();
     renderCourse();
   } catch (e) { toast(e.message); CR = null; renderCourse(); }
@@ -3813,12 +3810,22 @@ function renderDay(root) {
   stopLecture();
   const steps = stepsOf();
   // 12/2 이전에 열어 둔 회차는 「패턴 연습」이 셋째 단계로 들어 있던 번호라, 그 단계가 없어진 반은 한 칸 당겨 줌(한 번만)
-  if (CR.sv !== 2) {
+  if (!(CR.sv >= 2)) {
     if (!CR.pkg?.test) {
       if (CR.step === 2) { CR.i = 0; CR.patDone = {}; CR.subPhase = null; }
       else if (CR.step > 2 && !steps.some(([k]) => k === "pattern")) CR.step -= 1;
     }
     CR.sv = 2;
+    saveCR();
+  }
+  // 12/2: Q&A 와 미니 회화가 한 회차에 하나만 남음. 그 전에 열어 둔 회차는 빠진 단계 뒤의 번호를 한 칸 당김(한 번만)
+  if (CR.sv === 2) {
+    if (!CR.pkg?.test && !CR.study) {
+      const kept = steps.findIndex(([k]) => k === "qa" || k === "talk");
+      const removedOld = isTalkDay() ? kept : kept + 1; // 예전 차례에서 빠진 단계의 번호
+      if (kept >= 0 && CR.step > removedOld) CR.step -= 1;
+    }
+    CR.sv = 3;
     saveCR();
   }
   if (CR.step >= steps.length) CR.step = steps.length - 1;
@@ -5051,7 +5058,7 @@ function stepCourseBlitz(body) {
   }
   const B = CR.blitz;
   const total = B.mode === "retry" ? B.items.length : B.target;
-  const nextLabel = CR?.pkg?.toeic?.length ? "다음: 📝 토익 ▶" : "다음: 🎥 원어민 Q&A ▶";
+  const nextLabel = `다음: ${nextStepName()} ▶`;
 
   // 완료 화면
   if (B.i >= total || B.done) {
@@ -5184,9 +5191,8 @@ function stepCourseBlitz(body) {
     renderCourse();
   } }, t)));
 
-  const bottomNav = el("div", { class: "row-btns step-bottom-bar" },
-    el("button", { class: "secondary", onclick: prevStep }, hasPatternStep() ? "← 패턴 연습" : "← 문형 수업"),
-    el("button", { class: "primary", style: "margin-top:0", onclick: nextStep }, nextLabel.replace(/^다음:\s*/, "")));
+  // 말하는 화면 아래의 큰 「← 앞 단계 / 다음 단계 ▶」 단추는 뺌(12/2): 마이크와 같은 색이라 실수로 단계를 건너뛰기 쉬웠음. 단계 이동은 위쪽 단계 고르기와 끝 화면에서
+  const bottomNav = null;
 
   body.className = "step-fill-body";
   put(body, head, modeBar,
@@ -5299,15 +5305,20 @@ function stepCourseBlitz(body) {
             fixBox, // 틀렸을 때 바로 할 일(따라 말하기 2번)을 스크롤 없이 보이는 자리에
             el("div", { class: "spk-compare" }, sp, slow),
             pronSelfCheckBar(it.ja, audioUrl),
-            !ok && said ? altCard(it.ja, said, it.ko, (v) => {
-              if (v !== "ok_alt" || !B.wrong.includes(B.i)) return;
-              B.wrong = B.wrong.filter((x) => x !== B.i); B.passed++; B.streak++; if (B.streak > B.bestStreak) B.bestStreak = B.streak;
-              if (B.missedMap) delete B.missedMap[B.i];
-              addSpokenCount(1);
-              addScore(1); saveCR(); passFx({ vol: 0.12 });
-            }) : null,
-            !ok && said ? (() => { const slot = el("div"); const cb = el("button", { class: "tool", onclick: () => { cb.remove(); slot.replaceChildren(pronTipCard(it.ja, said, it.reading || "") || ""); } }, "🗣 발음 코치"); return el("div", { style: "text-align:center;margin-top:6px" }, cb, slot); })() : null,
-            ok ? (() => { const slot = el("div"); const cb = el("button", { class: "tool", onclick: () => { cb.remove(); slot.replaceChildren(altCard(it.ja, "", it.ko)); } }, "💬 비슷한 표현"); return el("div", { style: "text-align:center;margin-top:4px" }, cb, slot); })() : null),
+            !ok && said ? (() => {
+              // 발음 코치 · 비슷한 표현은 눌렀을 때만 (저절로 뜨지 않음)
+              const slot = el("div");
+              const pb = el("button", { class: "tool", onclick: () => { pb.remove(); const c = pronTipCard(it.ja, said, it.reading || ""); if (c) slot.append(c); } }, "🗣 발음 코치");
+              const ab = el("button", { class: "tool", onclick: () => { ab.remove(); slot.append(altCard(it.ja, said, it.ko, (v) => {
+                  if (v !== "ok_alt" || !B.wrong.includes(B.i)) return;
+                  B.wrong = B.wrong.filter((x) => x !== B.i); B.passed++; B.streak++; if (B.streak > B.bestStreak) B.bestStreak = B.streak;
+                  if (B.missedMap) delete B.missedMap[B.i];
+                  addSpokenCount(1);
+                  addScore(1); saveCR(); passFx({ vol: 0.12 });
+              })); } }, "💬 비슷한 표현");
+              return el("div", { class: "alt-ask" }, el("div", { class: "alt-ask-row" }, pb, ab), slot);
+            })() : null,
+            ok ? altBtn(() => altCard(it.ja, "", it.ko)) : null),
             el("div", { class: "spkc-controls" },
               el("div", { class: "spkc-live-slot" },
                 el("span", { class: "spk-pill " + (ok ? "ok" : "bad") }, `${ok ? "✓ 완벽" : "즉시 교정"} · ${pct}%${ok && sec <= 5 ? ` · ⚡${sec.toFixed(1)}초` : ""}`)),
@@ -5839,11 +5850,11 @@ function stepTrans(body) {
               !ok ? el("div", { class: "note", lang: LANG, style: "text-align:center" }, "내 말(인식): " + (said || "(무응답)")) : null,
               !ok ? el("div", { style: "margin:6px 0 2px;text-align:center" }, repStatus) : null,
               !ok ? repBtn : el("div", { style: "text-align:center;margin-top:4px" }, repBtn),
-              !ok && said ? altCard(it.expected, said, it.prompt, (v) => {
+              !ok && said ? altBtn(() => altCard(it.expected, said, it.prompt, (v) => {
                 if (v !== "ok_alt") return;
                 CR.answers[CR.i] = { said, sec, ok: true };
                 addScore(6); addSpokenCount(1); saveCR(); passFx({ vol: 0.12 });
-              }) : null,
+              })) : null,
               el("div", { class: "row-btns", style: "margin-top:12px" }, retryBtn, nextBtn)));
           speak(it.expected);
         },
@@ -6136,7 +6147,7 @@ function stepQa(body) {
         el("div", { class: "err-msg", style: "margin-left:0" }, CR_QA_ERR),
         el("div", { class: "row-btns" },
           el("button", { class: "primary", style: "margin-top:0", onclick: fetchQaNow }, "🔄 다시 불러오기"),
-          el("button", { class: "secondary", onclick: nextStep }, "미니 회화로 →")));
+          el("button", { class: "secondary", onclick: nextStep }, "다음 단계로 →")));
       return;
     }
     put(body, el("div", { class: "card" }, thinkingEl("원어민 코치가 오늘 상황에 맞는 1:1 실전 질문을 준비하는 중… (5~8초)")));
@@ -6184,7 +6195,7 @@ function stepQa(body) {
       summaryCard,
       el("div", { class: "row-btns", style: "margin-top:10px" },
         el("button", { class: "secondary", onclick: () => { CR.i = 0; CR.qaPhase = "ask"; saveCR(); renderCourse(); } }, "↺ Q&A 다시 하기"),
-        el("button", { class: "primary", style: "margin-top:0", onclick: nextStep }, "다음: 💬 미니 회화 ▶")));
+        el("button", { class: "primary", style: "margin-top:0", onclick: nextStep }, `다음: ${nextStepName()} ▶`)));
     return;
   }
 
@@ -6216,7 +6227,7 @@ function stepQa(body) {
       variant: "call",
       subJa: q.q_ja,
       subKo: q.q_ko,
-      maskedSub: false,
+      maskedSub: !showSub, // 먼저 귀로 듣게: 자막을 가리는 설정이면 질문 글과 뜻도 가려 둠(누르면 보임)
       onReplay: () => askAgain(false),
       onSwitchCoach: () => askAgain(false),
     });
@@ -6356,7 +6367,7 @@ function stepQa(body) {
               cfReact.setMood("smile", "speaking");
               if (q.reaction_ja) { cfReact.setSubtitle(q.reaction_ja, q.reaction_ko || ""); speak(q.reaction_ja); }
               passFx({ vol: 0.12 });
-            }) : null),
+            }, true) : null),
           el("div", { class: "row-btns step-bottom-bar" }, retryBtn, nextBtn));
       },
     }));
@@ -6574,41 +6585,52 @@ function renderListen(root) {
       el("div", {}, el("span", {}, "들은 것"), el("b", {}, `${hist.length}편`)),
       el("div", {}, el("span", {}, "정답률"), el("b", {}, okRate == null ? "-" : `${okRate}%`))),
       el("div", { class: "level-desc" }, "자막 없이 듣고 문제를 푼 뒤 대본을 봐요. 적게 듣고 맞힐수록 점수가 높아요. 속도·배경 소리는 상단 ⚙️ 설정에서 언제든 바꿀 수 있어요.")),
-    el("div", { class: "h" }, "들을 거리"),
-    el("div", { class: "gen-grid pick-grid" }, [{ key: "random", name: "아무거나" }, ...(S.listenGenres || [])].map((g) =>
-      el("button", { class: "gen tile" + (LS.genre === g.key ? " picked" : ""), onclick: () => { LS.genre = g.key; LS.sub = "random"; renderRead(); } }, el("b", {}, g.name), el("span", {}, LS.genre === g.key ? "✓ 골랐어요" : ""), el("i", { class: "tile-emoji" }, { random: "🎲", talk2: "🗣️", phone: "📞", announce: "📢", news: "📺", interview: "🎙️", chat: "☕" }[g.key] || "🎧")))),
+    // 단추 하나로 시작(12/2 사용자: 고르는 화면이 번거롭다). 코스에서 배운 말이 다시 나오는 1분 듣기가 기본, 고르기는 접어 둠
     (() => {
-      const g = (S.listenGenres || []).find((x) => x.key === LS.genre);
-      if (!g?.subs) return null;
-      // 예시 목록 + AI 가 새로 만든 상황(🔄로 계속 더) + 직접 적기
-      const extra = (LS.more[g.key] ||= []);
-      const all = [...extra, ...g.subs];
-      const picked = all.find((x) => x.key === LS.sub);
-      const moreB = el("button", { class: "chip more", disabled: LS.moreLoading, onclick: async () => {
-        LS.moreLoading = true; renderRead();
-        try { const r = await api("/api/listen/more", { method: "POST", body: JSON.stringify({ genre: g.key, shown: all.map((x) => x.name) }) }); LS.more[g.key] = [...r.items, ...extra]; } catch (e) { toast(e.message); }
-        LS.moreLoading = false; renderRead();
-      } }, LS.moreLoading ? "만드는 중…" : "🔄 다른 상황 더");
-      const own = el("input", { class: "paste-title", placeholder: "직접 적기: 예) 동물병원 접수 창구, 성우 ○○ 인터뷰", value: LS.custom || "" });
-      own.addEventListener("input", () => { LS.custom = own.value; LS.sub = own.value.trim() ? "custom" : "random"; document.querySelectorAll("#view-read .sub-chips .chip").forEach((c) => c.classList.toggle("on", c.dataset.k === LS.sub)); });
-      return [el("div", { class: "h" }, `${g.name}: 장소·상황 (AI가 얼마든지 더 만들어요)`),
-        el("div", { class: "chips sub-chips" }, [{ key: "random", name: "아무거나(AI가 새로)" }, ...all].map((sb) => el("button", { class: "chip" + (LS.sub === sb.key ? " on" : ""), "data-k": sb.key, title: sb.hint || "", onclick: () => { LS.sub = sb.key; LS.custom = ""; renderRead(); } }, sb.name)), moreB),
-        own,
-        el("div", { class: "level-desc" }, "실제 사람·작품·사건을 적으면 웹에서 사실을 찾아보고 만들어요. 뉴스도 실제 최근 소식으로 만들어요."),
-        picked ? el("div", { class: "level-desc" }, picked.hint || "") : null];
+      const hasCourse = !!S.course;
+      const resume = LS.phase === "ready" && LS.item;
+      const wait = { short: "15초", mid: "30초", long: "1분", xl: "1~2분" }[LS.length] || "15초";
+      return [
+        resume ? el("button", { class: "primary", onclick: () => { LS.phase = "play"; LS.plays = 0; LS.answers = []; LS.revealed = new Set(); renderRead(); } }, `이어서 듣기: ${LS.item.title_ko}`) : null,
+        resume ? el("div", { class: "hint-line" }, `만들어 두고 아직 안 푼 듣기예요 (${LS.item.genreName || ""}).`) : null,
+        el("button", { class: resume ? "secondary today-go" : "primary today-go", disabled: !!LS.loading, onclick: () => fetchListening(true) },
+          LS.loading === "today" ? "듣기를 만드는 중… (15초쯤)" : hasCourse ? "🎧 오늘 듣기 · 배운 말로 1분" : "🎧 오늘 듣기 · 1분"),
+        el("div", { class: "level-desc" }, hasCourse ? "코스에서 막 배운 문형과 낱말이 다른 장면에서 다시 나와요. 수준은 지금 반에 맞춰요." : "지금 단계에 맞는 짧은 듣기를 바로 만들어요."),
+        el("details", { class: "home-more-det pick-det", open: !!LS.pickOpen, ontoggle: (e) => { LS.pickOpen = e.target.open; } },
+          el("summary", {}, "직접 골라서 듣기 (장르·상황·길이·단계)"),
+      el("div", { class: "h" }, "들을 거리"),
+      el("div", { class: "gen-grid pick-grid" }, [{ key: "random", name: "아무거나" }, ...(S.listenGenres || [])].map((g) =>
+        el("button", { class: "gen tile" + (LS.genre === g.key ? " picked" : ""), onclick: () => { LS.genre = g.key; LS.sub = "random"; renderRead(); } }, el("b", {}, g.name), el("span", {}, LS.genre === g.key ? "✓ 골랐어요" : ""), el("i", { class: "tile-emoji" }, { random: "🎲", talk2: "🗣️", phone: "📞", announce: "📢", news: "📺", interview: "🎙️", chat: "☕" }[g.key] || "🎧")))),
+      (() => {
+        const g = (S.listenGenres || []).find((x) => x.key === LS.genre);
+        if (!g?.subs) return null;
+        // 예시 목록 + AI 가 새로 만든 상황(🔄로 계속 더) + 직접 적기
+        const extra = (LS.more[g.key] ||= []);
+        const all = [...extra, ...g.subs];
+        const picked = all.find((x) => x.key === LS.sub);
+        const moreB = el("button", { class: "chip more", disabled: LS.moreLoading, onclick: async () => {
+          LS.moreLoading = true; renderRead();
+          try { const r = await api("/api/listen/more", { method: "POST", body: JSON.stringify({ genre: g.key, shown: all.map((x) => x.name) }) }); LS.more[g.key] = [...r.items, ...extra]; } catch (e) { toast(e.message); }
+          LS.moreLoading = false; renderRead();
+        } }, LS.moreLoading ? "만드는 중…" : "🔄 다른 상황 더");
+        const own = el("input", { class: "paste-title", placeholder: "직접 적기: 예) 동물병원 접수 창구, 성우 ○○ 인터뷰", value: LS.custom || "" });
+        own.addEventListener("input", () => { LS.custom = own.value; LS.sub = own.value.trim() ? "custom" : "random"; document.querySelectorAll("#view-read .sub-chips .chip").forEach((c) => c.classList.toggle("on", c.dataset.k === LS.sub)); });
+        return [el("div", { class: "h" }, `${g.name}: 장소·상황 (AI가 얼마든지 더 만들어요)`),
+          el("div", { class: "chips sub-chips" }, [{ key: "random", name: "아무거나(AI가 새로)" }, ...all].map((sb) => el("button", { class: "chip" + (LS.sub === sb.key ? " on" : ""), "data-k": sb.key, title: sb.hint || "", onclick: () => { LS.sub = sb.key; LS.custom = ""; renderRead(); } }, sb.name)), moreB),
+          own,
+          el("div", { class: "level-desc" }, "실제 사람·작품·사건을 적으면 웹에서 사실을 찾아보고 만들어요. 뉴스도 실제 최근 소식으로 만들어요."),
+          picked ? el("div", { class: "level-desc" }, picked.hint || "") : null];
+      })(),
+      el("div", { class: "h" }, "길이"),
+      el("div", { class: "chips" }, Object.entries(S.listenLengths || {}).map(([k, v]) => el("button", { class: "chip" + (LS.length === k ? " on" : ""), onclick: () => { LS.length = k; setPref("listenLen", k); renderRead(); } }, v.name))),
+      ["long", "xl"].includes(LS.length) ? el("div", { class: "level-desc" }, "긴 것은 만드는 데 1분쯤 걸려요. 들을 때 인물 이름을 누르면 그 줄부터 다시 들을 수 있어요.") : null,
+      el("div", { class: "h" }, "단계 (홈과 같음)"),
+      el("div", { class: "levels" }, M.LEVELS.map((l) => el("button", { class: pick.level === l.n ? "on" : "", onclick: () => { setLevel(l.n); renderRead(); } }, l.n))),
+      el("div", { class: "level-desc" }, M.LEVELS[pick.level - 1].name),
+          el("button", { class: "secondary", style: "width:100%;margin-top:12px", disabled: !!LS.loading, onclick: () => fetchListening(false) },
+            LS.loading === "pick" ? (listenNeedsFacts() ? "사실을 찾아보고 만드는 중… (1분쯤)" : `들을 거리를 만드는 중… (${wait}쯤)`) : "고른 대로 새 듣기 받기")),
+      ];
     })(),
-    el("div", { class: "h" }, "길이"),
-    el("div", { class: "chips" }, Object.entries(S.listenLengths || {}).map(([k, v]) => el("button", { class: "chip" + (LS.length === k ? " on" : ""), onclick: () => { LS.length = k; setPref("listenLen", k); renderRead(); } }, v.name))),
-    ["long", "xl"].includes(LS.length) ? el("div", { class: "level-desc" }, "긴 것은 만드는 데 1분쯤 걸려요. 들을 때 인물 이름을 누르면 그 줄부터 다시 들을 수 있어요.") : null,
-    el("div", { class: "h" }, "단계 (홈과 같음)"),
-    el("div", { class: "levels" }, M.LEVELS.map((l) => el("button", { class: pick.level === l.n ? "on" : "", onclick: () => { setLevel(l.n); renderRead(); } }, l.n))),
-    el("div", { class: "level-desc" }, M.LEVELS[pick.level - 1].name),
-    LS.phase === "ready" && LS.item
-      ? el("div", { class: "ready-pair" },
-          el("button", { class: "primary", onclick: () => { LS.phase = "play"; LS.plays = 0; LS.answers = []; LS.revealed = new Set(); renderRead(); } }, `이어서 듣기: ${LS.item.title_ko}`),
-          el("button", { class: "ghost", disabled: LS.loading, onclick: fetchListening }, LS.loading ? "새로 만드는 중…" : "위에서 고른 대로 새로 만들기"),
-          el("div", { class: "hint-line" }, `지난번에 만들어 두고 아직 안 푼 듣기예요 (${LS.item.genreName || ""}). 새로 만들어도 아래 「만들어 둔 듣기」에 남아요.`))
-      : el("button", { class: "primary", disabled: LS.loading, onclick: fetchListening }, LS.loading ? (listenNeedsFacts() ? "사실을 찾아보고 만드는 중… (1분쯤)" : `들을 거리를 만드는 중… (${{ short: "15초", mid: "30초", long: "1분", xl: "1~2분" }[LS.length] || "15초"}쯤)`) : "새 듣기 받기"),
     libList());
 }
 // 직접 적은 주제와 뉴스·화제는 서버가 먼저 웹에서 사실을 찾아봄(시간이 더 걸림)
@@ -6656,10 +6678,12 @@ async function openLib(id) {
   LS.opening = false;
   if (currentView === "read") renderRead();
 }
-async function fetchListening() {
-  LS.loading = true; renderRead();
+// today = 「오늘 듣기」 단추: 고른 것과 상관없이 코스에서 배운 말로 1분(코스가 없으면 지금 단계의 짧은 듣기)
+async function fetchListening(today = false) {
+  today = today === true;
+  LS.loading = today ? "today" : "pick"; renderRead();
   try {
-    const r = await api("/api/listen/new", { method: "POST", body: JSON.stringify({ level: pick.level, genre: LS.genre, length: LS.length, sub: LS.sub,
+    const r = await api("/api/listen/new", { method: "POST", body: JSON.stringify(today ? { fromCourse: true, length: "short" } : { level: pick.level, genre: LS.genre, length: LS.length, sub: LS.sub,
       custom: LS.sub === "custom" && LS.custom.trim() ? { name: LS.custom.trim(), hint: "", typed: true } : (LS.more[LS.genre] || []).find((x) => x.key === LS.sub) || null }) });
     LS.item = r.listening; S.listening = r.listening; LS.phase = "play"; LS.plays = 0; LS.answers = []; LS.revealed = new Set(); if (r.listenLib) S.listenLib = r.listenLib;
   } catch (e) { toast(e.message); }
@@ -6767,29 +6791,39 @@ function renderRead() {
         el("div", {}, el("span", {}, "내 최고 속도 (정답 80% 이상)"), el("b", {}, best ? `${best}${UNIT}/분` : "-")),
         el("div", {}, el("span", {}, "읽은 글"), el("b", {}, `${hist.length}편`))),
       el("div", { class: "level-desc" }, LANG === "en" ? "원어민 평균 묵독은 분당 200~250단어예요. 처음엔 60~100단어도 충분해요. 정답률이 낮으면 점수가 크게 깎여요." : "일본인 평균 묵독은 대략 500~600자/분이에요. 정답률이 낮으면 점수가 크게 깎여요.")),
-    el("div", { class: "h" }, "장르"),
-    el("div", { class: "chips" }, [{ key: "random", name: "아무거나" }, ...M.READ_GENRES].map((g) =>
-      el("button", { class: "chip" + (R.genre === g.key ? " on" : ""), onclick: () => { R.genre = g.key; renderRead(); } }, g.name))),
+    // 단추 하나로 시작(12/2): 코스에서 배운 말이 다시 나오는 짧은 글이 기본, 장르·주제·단계·읽는 방식은 접어 둠
     (() => {
-      const own = el("input", { class: "paste-title", placeholder: LANG === "en" ? "주제 직접 적기: 예) Taylor Swift" : "주제 직접 적기: 예) 오타니 쇼헤이", value: R.topic || "" });
-      own.addEventListener("input", () => { R.topic = own.value; });
-      return [own, el("div", { class: "level-desc" }, "안 적어도 돼요. 실제 사람·작품·사건을 적으면 웹에서 사실을 찾아보고 써요. " + (LANG === "en" ? "기사는 안 적어도 실제 소식으로 만들어요." : "뉴스 기사와 제도 설명은 안 적어도 실제 내용으로 만들어요."))];
+      const hasCourse = !!S.course;
+      const resume = R.phase === "ready" && R.reading;
+      return [
+        resume ? el("button", { class: "primary", onclick: beginReading }, `읽기 시작: ${R.reading.title_ja || ""} (${R.reading.chars}${UNIT})`) : null,
+        resume ? el("div", { class: "hint-line" }, "만들어 둔 글이에요. 시작을 누르면 시간을 재요. 새로 만들면 이 글은 사라져요.") : null,
+        el("button", { class: resume ? "secondary today-go" : "primary today-go", disabled: !!R.loading, onclick: () => fetchReading(true) },
+          R.loading === "today" ? "글을 만드는 중… (20초쯤)" : hasCourse ? "📖 오늘 읽기 · 배운 말로 짧게" : "📖 오늘 읽기 · 짧은 글"),
+        el("div", { class: "level-desc" }, hasCourse ? "코스에서 막 배운 문형과 낱말이 글 속에 다시 나와요. 수준은 지금 반에 맞춰요." : "지금 단계에 맞는 짧은 글을 바로 만들어요."),
+        el("details", { class: "home-more-det pick-det", open: !!R.pickOpen, ontoggle: (e) => { R.pickOpen = e.target.open; } },
+          el("summary", {}, "직접 골라서 읽기 (장르·주제·단계·읽는 방식)"),
+      el("div", { class: "h" }, "장르"),
+      el("div", { class: "chips" }, [{ key: "random", name: "아무거나" }, ...M.READ_GENRES].map((g) =>
+        el("button", { class: "chip" + (R.genre === g.key ? " on" : ""), onclick: () => { R.genre = g.key; renderRead(); } }, g.name))),
+      (() => {
+        const own = el("input", { class: "paste-title", placeholder: LANG === "en" ? "주제 직접 적기: 예) Taylor Swift" : "주제 직접 적기: 예) 오타니 쇼헤이", value: R.topic || "" });
+        own.addEventListener("input", () => { R.topic = own.value; });
+        return [own, el("div", { class: "level-desc" }, "안 적어도 돼요. 실제 사람·작품·사건을 적으면 웹에서 사실을 찾아보고 써요. " + (LANG === "en" ? "기사는 안 적어도 실제 소식으로 만들어요." : "뉴스 기사와 제도 설명은 안 적어도 실제 내용으로 만들어요."))];
+      })(),
+      el("div", { class: "h" }, "단계 (홈과 같음)"),
+      el("div", { class: "levels" }, M.LEVELS.map((l) => el("button", { class: pick.level === l.n ? "on" : "", onclick: () => { setLevel(l.n); renderRead(); } }, l.n))),
+      el("div", { class: "level-desc" }, `본문 약 ${M.READ_LEN[pick.level - 1]}${UNIT}`),
+      el("div", { class: "h" }, "읽는 방식"),
+      el("div", { class: "chips" }, (LANG === "en" ? [[0, "내 속도로"], ["aloud", "🎤 소리 내어 읽기"], [80, "페이스 80단어/분"], [120, "페이스 120단어/분"], [160, "페이스 160단어/분"], [220, "페이스 220단어/분"]] : [[0, "내 속도로"], ["aloud", "🎤 소리 내어 읽기"], [400, "페이스 400자/분"], [550, "페이스 550자/분"], [700, "페이스 700자/분"], [900, "페이스 900자/분"]]).map(([v, t]) =>
+        el("button", { class: "chip" + (R.pace === v ? " on" : ""), onclick: () => { R.pace = v; renderRead(); } }, t))),
+      el("div", { class: "level-desc" }, R.pace === "aloud"
+        ? "소리 내어 읽기: 노래방처럼 읽은 곳이 칠해지고, 지금 문장 아래에 내가 읽은 말이 떠요. 4초 넘게 막힌 낱말은 빨갛게 표시돼서 끝나고 읽는 법과 뜻을 알려 주고 약점 노트에 담아요."
+        : "페이스: 정해진 속도로 문장이 하나씩 밝아져요. 눈이 따라가며 집중을 붙잡는 연습이에요."),
+          el("button", { class: "secondary", style: "width:100%;margin-top:12px", disabled: !!R.loading, onclick: () => fetchReading(false) },
+            R.loading === "pick" ? (readNeedsFacts() ? "사실을 찾아보고 쓰는 중… (1분쯤)" : "글을 만드는 중… (20초쯤)") : "고른 대로 새 글 받기")),
+      ];
     })(),
-    el("div", { class: "h" }, "단계 (홈과 같음)"),
-    el("div", { class: "levels" }, M.LEVELS.map((l) => el("button", { class: pick.level === l.n ? "on" : "", onclick: () => { setLevel(l.n); renderRead(); } }, l.n))),
-    el("div", { class: "level-desc" }, `본문 약 ${M.READ_LEN[pick.level - 1]}${UNIT}`),
-    el("div", { class: "h" }, "읽는 방식"),
-    el("div", { class: "chips" }, (LANG === "en" ? [[0, "내 속도로"], ["aloud", "🎤 소리 내어 읽기"], [80, "페이스 80단어/분"], [120, "페이스 120단어/분"], [160, "페이스 160단어/분"], [220, "페이스 220단어/분"]] : [[0, "내 속도로"], ["aloud", "🎤 소리 내어 읽기"], [400, "페이스 400자/분"], [550, "페이스 550자/분"], [700, "페이스 700자/분"], [900, "페이스 900자/분"]]).map(([v, t]) =>
-      el("button", { class: "chip" + (R.pace === v ? " on" : ""), onclick: () => { R.pace = v; renderRead(); } }, t))),
-    el("div", { class: "level-desc" }, R.pace === "aloud"
-      ? "소리 내어 읽기: 노래방처럼 읽은 곳이 칠해지고, 지금 문장 아래에 내가 읽은 말이 떠요. 4초 넘게 막힌 낱말은 빨갛게 표시돼서 끝나고 읽는 법과 뜻을 알려 주고 약점 노트에 담아요."
-      : "페이스: 정해진 속도로 문장이 하나씩 밝아져요. 눈이 따라가며 집중을 붙잡는 연습이에요."),
-    R.phase === "ready" && R.reading
-      ? el("div", { class: "ready-pair" },
-          el("button", { class: "primary", onclick: beginReading }, `이어서 읽기: ${R.reading.title_ja || ""} (${R.reading.chars}${UNIT})`),
-          el("button", { class: "ghost", disabled: R.loading, onclick: fetchReading }, R.loading ? "새로 만드는 중…" : "위에서 고른 대로 새 글 만들기"),
-          el("div", { class: "hint-line" }, "지난번에 만들어 두고 아직 안 읽은 글이에요. 새로 만들면 이건 사라져요."))
-      : el("button", { class: "primary", disabled: R.loading, onclick: fetchReading }, R.loading ? (readNeedsFacts() ? "사실을 찾아보고 쓰는 중… (1분쯤)" : "글을 만드는 중… (20초쯤)") : "새 글 받기"),
     last.length ? [el("div", { class: "h" }, "최근 기록"), el("div", { class: "rec-list" }, last.map((r) =>
       el("div", { class: "rec" }, el("div", { class: `stamp sm g-${r.acc >= 1 ? "S" : r.acc >= 0.8 ? "A" : r.acc >= 0.6 ? "B" : "C"}` }, `${r.correct}`),
         el("div", { class: "mid" }, el("b", { lang: LANG }, r.title), el("span", {}, `${r.date} · ${r.genreName} · ${r.chars}${UNIT} · ${fmtTime(r.seconds)}${r.pace === "aloud" ? " · 소리 내어" : r.pace ? " · 페이스" : ""}`)),
@@ -6798,10 +6832,11 @@ function renderRead() {
 function readNeedsFacts() {
   return !!(R.topic || "").trim() || ["news", "article", "explain"].includes(R.genre);
 }
-async function fetchReading() {
-  R.loading = true; renderRead();
+async function fetchReading(today = false) {
+  today = today === true;
+  R.loading = today ? "today" : "pick"; renderRead();
   try {
-    const r = await api("/api/read/new", { method: "POST", body: JSON.stringify({ level: pick.level, genre: R.genre, topic: (R.topic || "").trim() }) });
+    const r = await api("/api/read/new", { method: "POST", body: JSON.stringify(today ? { fromCourse: true } : { level: pick.level, genre: R.genre, topic: (R.topic || "").trim() }) });
     R.reading = r.reading; S.reading = r.reading; R.phase = "ready";
   } catch (e) { toast(e.message); }
   R.loading = false;
@@ -7241,6 +7276,7 @@ async function rvLoad(force = false) {
   try { rvSet(await api("/api/review/state", { method: "POST", body: "{}" })); } catch (e) { if (!RV) toast(e.message); }
   RV_LOADING = false;
   if (currentView === "weak" && VS.phase === "hub") renderWeak();
+  if (currentView === "home" && S) renderHome();
 }
 // 답은 그 장을 떠날 때 한 번만 보냄(「잘못 들었어요」로 고칠 틈을 둠). 차례대로 보내 서로 덮어쓰지 않게 함
 function rvCommit(x) {
@@ -7715,19 +7751,40 @@ function pronTipCard(target, heard, reading = "") {
   }).catch(() => box.remove());
   return box;
 }
-// 비슷한 표현: 다르게 말했으면 통하는 표현인지 가르고(onVerdict), 같은 뜻의 다른 표현을 뉘앙스와 함께
-function altCard(target, said, ko = "", onVerdict = null) {
-  const box = el("div", { class: "alt-card" }, el("div", { class: "pt-h" }, said ? "💬 내 표현은 통할까" : "💬 비슷한 표현"), thinkingEl("표현 살펴보는 중"));
-  api("/api/speak/alt", { method: "POST", body: JSON.stringify({ target, said, ko }) }).then((r) => {
-    const V = { same: ["✓ 모범과 같은 말이에요", "ok"], ok_alt: ["△ 통하는 다른 표현이에요", "mid"], different: ["✗ 뜻이 달라져요", "bad"] }[r.verdict] || ["", ""];
-    box.replaceChildren(el("div", { class: "pt-h" }, said ? "💬 내 표현은 통할까" : "💬 비슷한 표현"),
-      said && r.verdict !== "same" ? el("div", { class: "alt-v " + V[1] }, V[0]) : null,
-      said && r.note_ko ? el("div", { class: "note" }, r.note_ko) : null,
-      el("div", { class: "alt-list" }, (r.alts || []).map((a) => {
+// 비슷한 표현: 다르게 말했으면 통하는 표현인지 가르고(onVerdict), 같은 뜻의 다른 표현을 뉘앙스와 함께.
+// 저절로 펼쳐지지 않음(사용자 요청 12/2): 누르면 뜨는 단추(altBtn)로 쓰거나, quiet 로 판정만 조용히 받고 단추만 둠.
+function altBtn(make, label = "💬 비슷한 표현") {
+  const slot = el("div");
+  const cb = el("button", { class: "tool", onclick: () => { cb.remove(); slot.replaceChildren(make()); } }, label);
+  return el("div", { class: "alt-ask" }, el("div", { class: "alt-ask-row" }, cb), slot);
+}
+function altCard(target, said, ko = "", onVerdict = null, quiet = false) {
+  const title = said ? "💬 내 표현은 통할까" : "💬 비슷한 표현";
+  const box = el("div", { class: quiet ? "alt-quiet" : "alt-card" });
+  const verdictOf = (r) => ({ same: ["✓ 모범과 같은 말이에요", "ok"], ok_alt: ["△ 통하는 다른 표현이에요", "mid"], different: ["✗ 뜻이 달라져요", "bad"] }[r.verdict] || ["", ""]);
+  let res = null, open = !quiet;
+  const draw = () => {
+    if (!open) {
+      // 접힌 상태: 통하는 표현이었을 때만 한 줄로 알리고, 나머지는 단추 뒤에
+      const V = res ? verdictOf(res) : null;
+      return put(box,
+        V && said && res.verdict === "ok_alt" ? el("div", { class: "alt-v " + V[1] }, V[0]) : null,
+        el("button", { class: "tool", onclick: () => { open = true; box.className = "alt-card"; draw(); } }, "💬 비슷한 표현"));
+    }
+    if (!res) return put(box, el("div", { class: "pt-h" }, title), thinkingEl("표현 살펴보는 중"));
+    const V = verdictOf(res);
+    put(box, el("div", { class: "pt-h" }, title),
+      said && res.verdict !== "same" ? el("div", { class: "alt-v " + V[1] }, V[0]) : null,
+      said && res.note_ko ? el("div", { class: "note" }, res.note_ko) : null,
+      el("div", { class: "alt-list" }, (res.alts || []).map((a) => {
         const sp = el("button", { class: "mini" }, "🔊"); sp.onclick = () => speak(a.text, { btn: sp });
         return el("div", { class: "alt-item" }, el("div", {}, el("b", { lang: LANG }, a.text), a.reading && a.reading !== a.text ? el("span", { class: "rd" }, a.reading) : null, el("div", { class: "note" }, a.nuance_ko)),
           el("div", { class: "alt-tools" }, sp, starBtn({ text: a.text, reading: a.reading, meaning_ko: ko || a.nuance_ko, kind: "sentence" })));
       })));
+  };
+  draw();
+  api("/api/speak/alt", { method: "POST", body: JSON.stringify({ target, said, ko }) }).then((r) => {
+    res = r; draw();
     onVerdict?.(r.verdict);
   }).catch(() => box.remove());
   return box;
