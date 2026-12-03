@@ -1198,7 +1198,7 @@ async function start(mode, scenarioId, extra = {}) {
   if (S.current) await endLesson(true);
   busy = true;
   stopSpeak();
-  PG = { fb: false, stage: "fix", tried: false };
+  PG = { fb: false };
   retryTarget = null;
   PG_SPOKEN = "";
   showReview(false);
@@ -1311,9 +1311,9 @@ function renderLessonHead() {
 }
 let LH_GOAL_OPEN = false, LH_EXIT_OPEN = false;
 
-// ---------- 한 장씩 보기: ① 상대 말 → (내 답) → ② 바로 교정 → ③ 고쳐 말하기·발음 확인 → 다음 장 ----------
+// ---------- 한 장씩 보기: ① 상대 말 → (내 답) → ② 바로 교정(모범 답안 따라 말하기는 그 장에서, 하고 싶을 때만) → 다음 장 ----------
 let LV = localStorage.getItem("lessonView") || "page"; // page | chat
-let PG = { fb: false, stage: "fix", tried: false };     // fb: 방금 내 답의 교정 장을 보여 줄 차례
+let PG = { fb: false };     // fb: 방금 내 답의 교정 장을 보여 줄 차례
 function setLessonView(v) {
   LV = v;
   localStorage.setItem("lessonView", v);
@@ -1824,54 +1824,27 @@ function renderPage(feed) {
   const lastAi = d[d.length - 1];
   const me = d.length >= 2 && d[d.length - 2].role === "user" ? d[d.length - 2] : null;
   const turnNo = d.filter((x) => x.role === "user").length;
-  const pageBar = el("div", { class: "page-bar" }, el("span", {}, PG.fb && me ? (PG.stage === "fix" ? `${turnNo}번째 답 · 교정` : `${turnNo}번째 답 · 고쳐 말하기`) : `${turnNo + 1}번째 차례 · 상대 말`),
+  const pageBar = el("div", { class: "page-bar" }, el("span", {}, PG.fb && me ? `${turnNo}번째 답 · 교정` : `${turnNo + 1}번째 차례 · 상대 말`),
     el("div", { style: "display:flex;gap:6px;align-items:center" }, !PG.fb ? subDefaultBtn() : null, el("button", { class: "mini", onclick: () => setLessonView("chat") }, "💬 대화 전체 보기")));
-  // ② 교정 장
-  if (PG.fb && me && PG.stage === "fix") {
+  // ② 교정 장: 내 답 · 고칠 곳 · 모범 답안을 한 장에. 따라 말하기는 모범 답안의 🎙 하나뿐(하고 싶을 때만).
+  // 예전에는 이 장 다음에 「이 문장을 말해 보세요」 장이 한 번 더 나와 같은 문장을 두 번 시켰음(사용자 지적 12/3) → 그 장을 없앰.
+  // 틀린 문장을 모아 다시 말하는 연습은 끝난 뒤 성적표의 「이번 대화 다시 말하기 연습」 한 곳에만 있음
+  if (PG.fb && me) {
     const f = me.feedback || {};
     const ok = f.verdict === "natural";
     const card = meEl(me, true);
+    const next = () => { stopSpeak(); stopMyAudio(); if (rec) { try { rec.abort(); } catch {} } PG.fb = false; retryTarget = null; renderLesson(); };
     put(feed, pageBar, el("div", { class: "page-lab" }, "내가 한 말"), card,
-      el("button", { class: "primary", onclick: () => { PG.stage = ok ? "done" : "say"; if (ok) { PG.fb = false; retryTarget = null; } renderLesson(); } }, ok ? "다음 ▶ 상대 말 듣기" : "✏️ 고친 문장 말해 보기 ▶"));
-    return;
-  }
-  // ③ 고쳐 말하기 + 발음 확인
-  if (PG.fb && me && PG.stage === "say") {
-    const f = me.feedback || {};
-    // 먼저 내 문장을 바르게 고친 것(corrected)으로 말해 보고, 더 자연스러운 말(natural)은 아래에 한 단계 더로
-    const model = f.corrected || f.natural;
-    const modelReading = f.model_reading || "";
-    const result = el("div");
-    const sp = el("button", { class: "tool" }, "🔊 모범 듣기"); sp.onclick = () => speak(model, { btn: sp });
-    const slow = el("button", { class: "tool" }, "🐢 천천히"); slow.onclick = () => speak(model, { slow: true, btn: slow });
-    const nextB = el("button", { class: "primary", disabled: !PG.tried, onclick: () => { PG.fb = false; retryTarget = null; renderLesson(); } }, "다음 ▶ 상대 말 듣기");
-    const skipB = el("button", { class: "secondary", style: "width:100%;margin-top:8px", onclick: () => { PG.fb = false; retryTarget = null; renderLesson(); } }, "이번만 건너뛰기");
-    put(feed, pageBar,
-      el("div", { class: "card ans" }, el("span", { class: "speak-pill" }, "이 문장을 말해 보세요"), el("div", { class: "ans-q big", lang: LANG }, model),
-        f.meant_ko ? el("div", { class: "note", style: "text-align:center" }, f.meant_ko) : null,
-        f.corrected && f.natural && f.corrected !== f.natural ? el("div", { class: "next-level" }, el("span", { class: "hl" }, "한 단계 더"), el("span", { lang: LANG }, f.natural)) : null,
-        el("div", { class: "model-tools", style: "justify-content:center" }, sp, slow, starBtn({ text: model, meaning_ko: f.meant_ko || "", kind: "sentence" }))),
-      answerCard({ prompt: "🎤 따라 말하기", sub: "다 말하면 들린 곳은 초록, 안 들린 곳은 빨강으로 보여 줘요", expect: model, expectReading: modelReading, onDone: (said, sec, audioUrl) => {
-        const r = pronDiff(model, said, modelReading);
-        PG.tried = true;
-        const jg = judgeSpeech(model, said, modelReading, 80);
-        const pass = jg.ok;
-        if (pass) { retryTarget = null; passFx(); }
-        nextB.disabled = false;
-        const spR = el("button", { class: "tool" }, "🔊 모범 듣기"); spR.onclick = () => speak(model, { btn: spR });
-        put(result, el("div", { class: "card" }, el("div", { class: "verdict " + (pass ? "v-ok" : r.pct >= 60 ? "v-mid" : "v-bad") }, `${pass ? "⭕ 통과" : "다시 해 보세요"} · 일치 ${r.pct}%`),
-          r.node, el("div", { class: "note" }, "내 말(인식): " + (said || "(무응답)")),
-          el("div", { class: "model-tools" }, spR, myAudioBtn(audioUrl, "🎙 내 발음 듣기")),
-          r.missed.length ? el("div", { class: "note tip", style: "margin-top:6px" }, `빨간 곳이 다르게 들렸어요. 내 발음과 모범 발음을 번갈아 듣고 다시 해 보세요.`) : null,
-          el("button", { class: "secondary", style: "width:100%;margin-top:8px", onclick: () => { PG.tried = true; renderLesson(); } }, "🎤 다시 말하기")));
-        result.scrollIntoView({ behavior: "smooth", block: "start" });
-      } }), result, nextB, skipB);
-    speak(model);
+      el("button", { class: "primary", onclick: next }, "다음 ▶ 상대 말 듣기"));
+    // 고친 문장은 한 번 들려줌(예전 「이 문장을 말해 보세요」 장이 하던 일). 같은 장을 다시 그릴 때는 또 읽지 않음
+    if (!ok && f.natural && !PG.heard) { PG.heard = true; speak(f.natural); }
     return;
   }
   // ① 상대 말 장
   const video = d.find((x) => x.role === "video");
-  put(feed, pageBar, turnNo === 0 && video ? videoEl(video.video) : null, aiEl(lastAi, true),
+  put(feed, pageBar,
+    PG.praise && me ? el("button", { type: "button", class: "page-praise", onclick: () => { PG.fb = true; PG.praise = false; renderLesson(); } }, el("b", {}, "✓ 방금 답은 자연스러웠어요"), el("span", {}, "내 답 보기 ›")) : null,
+    turnNo === 0 && video ? videoEl(video.video) : null, aiEl(lastAi, true),
     el("div", { class: "page-hint" }, "아래 🎤를 눌러 대답하세요. 막히면 💡 힌트"));
   if (PG_SPOKEN !== lastAi.reply_ja && turnNo > 0) { PG_SPOKEN = lastAi.reply_ja; playReply(lastAi.reply_ja); }
   else PG_SPOKEN = lastAi.reply_ja;
@@ -1883,7 +1856,7 @@ function renderLesson() {
   const feed = $("#feed");
   feed.replaceChildren();
   feed.classList.toggle("paged", LV === "page");
-  // 한 장씩 보기에서 교정·고쳐 말하기 단계이거나 진행 중인 1:1 대화가 없으면 하단 입력줄(중복 마이크)을 숨김
+  // 한 장씩 보기에서 교정 장이거나 진행 중인 1:1 대화가 없으면 하단 입력줄(중복 마이크)을 숨김
   const live = !!S.current && !TALK_HUB;
   document.body.classList.toggle("in-lesson", currentView === "lesson" && live);
   $("#dock").hidden = !live || (LV === "page" && PG.fb);
@@ -2133,7 +2106,7 @@ function meEl(t, animate = false) {
     const modEl = el("div", { class: "model", lang: LANG }, f.natural);
     const shadow = el("button", { class: "tool", onclick: () => shadowing(f.natural, shadow, match, null, f.model_reading || "", modEl) }, "🎙 따라 말하기");
     const needFix = f.verdict && f.verdict !== "natural" && animate && LV !== "page";
-    parts.push(el("div", { class: "lab blue" }, needFix ? "✏️ 고쳐 말하기: 이 문장을 말해서 맞혀야 다음 차례로 넘어가요" : "모범 답안"), modEl, el("div", { class: "model-tools" }, btn, shadow, starBtn({ text: f.natural, reading: f.model_reading || "", kind: "sentence" }), match));
+    parts.push(el("div", { class: "lab blue" }, needFix ? "✏️ 고쳐 말하기: 이 문장을 말해서 맞혀야 다음 차례로 넘어가요" : f.verdict && f.verdict !== "natural" && animate ? "모범 답안 · 🎙 를 누르면 따라 말해 볼 수 있어요" : "모범 답안"), modEl, el("div", { class: "model-tools" }, btn, shadow, starBtn({ text: f.natural, reading: f.model_reading || "", kind: "sentence" }), match));
     if (needFix) {
       const skip = el("button", { class: "mini", onclick: () => { retryTarget = null; skip.remove(); toast("이번만 넘어가요. 끝나고 다시 연습해요"); } }, "이번만 건너뛰기");
       parts.push(el("div", { class: "fix-row" }, el("span", {}, "모범 답안을 보고 🎙 따라 말하기를 누르세요. 70% 넘으면 통과."), skip));
@@ -2186,7 +2159,9 @@ async function say(text, audioUrl = null) {
     if (LV === "page") {
       // 교정 장부터 보여 주고, 상대의 다음 말은 「다음」을 누르면 읽는다
       retryTarget = r.turn.feedback?.verdict && r.turn.feedback.verdict !== "natural" && r.turn.feedback.natural ? r.turn.feedback.natural : null; if (r.turn.feedback?.verdict === "natural") passFx();
-      PG = { fb: true, stage: "fix", tried: false };
+      // 자연스럽게 말했으면 교정 장에서 멈추지 않고 바로 상대의 다음 말로(위에 한 줄로만 알림, 누르면 내 답을 볼 수 있음)
+      const natural = r.turn.feedback?.verdict === "natural";
+      PG = { fb: !natural, praise: natural };
       HINT = 0;
       renderLesson();
       for (const g of r.turn.points.goalsDone || []) toast(`✓ ${g}`, "gold");
@@ -2214,7 +2189,7 @@ async function endLesson(silent = false) {
   stopSpeak();
   stopLines();
   stopMyAudio();
-  PG = { fb: false, stage: "fix", tried: false };
+  PG = { fb: false };
   retryTarget = null;
   PG_SPOKEN = "";
   showReview(false);
@@ -4367,23 +4342,37 @@ function stepEnPrepDrill(body) {
   prefetchEnCheatSheet(); // 2단계 문형 수업을 미리 받아 둠
   const items = prepItems();
   const all = items.map((_, k) => k);
+  // 5개씩 끊음: 5개를 듣고 따라 말한 뒤 바로 그 5개를 뜻만 보고 말함(15개를 다 듣고 나서 떠올리면 처음 것은 이미 잊음, 사용자 승인 12/3).
+  // 끝에 한두 개만 남으면 앞 묶음에 붙임
+  const groups = [];
+  for (let s = 0; s < all.length; s += 5) groups.push(all.slice(s, s + 5));
+  if (groups.length > 1 && groups[groups.length - 1].length < 3) groups[groups.length - 2].push(...groups.pop());
   let P = CR.prep;
-  if (!P || P.n !== items.length) { P = CR.prep = { n: items.length, phase: "listen", order: all, i: 0, miss: [], again: false, first: 0 }; saveCR(); }
+  if (!P || P.n !== items.length || (P.g == null && P.phase !== "done")) { P = CR.prep = { n: items.length, g: 0, phase: "listen", order: groups[0] || [], i: 0, miss: [], again: false, first: 0 }; saveCR(); }
   const onPrep = (ph, i) => CR && currentView === "course" && !COURSE_AWAY && stepsOf()[CR.step]?.[0] === "prep" && !CR.prepList && CR.prep === P && P.phase === ph && P.i === i;
   const halt = () => { clearTimeout(CR_LES_TIMER); stopSpeak(); stopMyAudio(); if (rec) { try { rec.abort(); } catch {} } };
   const render = () => { CR.prepRetry = false; saveCR(); renderCourse(); };
-  // 다음으로: 한 바퀴가 끝나면 다음 단계(듣고 따라 말하기 → 뜻 보고 말하기 → 막힌 말 한 번 더 → 끝)
+  // 다음으로: 묶음마다 (듣고 따라 말하기 → 뜻 보고 말하기) → 다음 묶음 → 막힌 말 한 번 더 → 끝
   const advance = () => {
     halt();
     P.i++;
     if (P.i >= P.order.length) {
-      if (P.phase === "listen") { P.phase = "recall"; P.order = shuffleItems(all); P.i = 0; P.miss = []; P.again = false; P.first = 0; }
-      else if (P.miss.length && !P.again) { P.order = P.miss; P.miss = []; P.again = true; P.i = 0; }
+      if (P.again) P.phase = "done";
+      else if (P.phase === "listen") { P.phase = "recall"; P.order = shuffleItems(groups[P.g]); P.i = 0; }
+      else if (P.g + 1 < groups.length) { P.g++; P.phase = "listen"; P.order = groups[P.g]; P.i = 0; }
+      else if (P.miss.length) { P.phase = "recall"; P.order = P.miss; P.miss = []; P.again = true; P.i = 0; }
       else P.phase = "done";
     }
     render();
   };
-  const back = () => { halt(); if (P.i > 0) P.i--; else if (P.phase === "recall" && !P.again) { P.phase = "listen"; P.order = all; P.i = all.length - 1; } render(); };
+  const back = () => {
+    halt();
+    if (P.i > 0) P.i--;
+    else if (P.again) { /* 막힌 말 다시 하는 중에는 맨 앞에서 더 못 감 */ }
+    else if (P.phase === "recall") { P.phase = "listen"; P.order = groups[P.g]; P.i = P.order.length - 1; }
+    else if (P.g > 0) { P.g--; P.phase = "recall"; P.order = shuffleItems(groups[P.g]); P.i = P.order.length - 1; }
+    render();
+  };
   const toList = el("button", { type: "button", onclick: () => { halt(); CR.prepList = true; saveCR(); renderCourse(); } }, "목록으로 보기");
   body.className = "step-fill-body les-fill";
 
@@ -4406,13 +4395,13 @@ function stepEnPrepDrill(body) {
   const recall = P.phase === "recall";
   const mode = CR.prepRetry ? "open" : recall ? "blind" : "open";
   const head = el("div", { class: "les-head" },
-    el("div", { class: "les-formula" }, el("b", {}, "오늘 쓸 말"), el("span", {}, `${i + 1} / ${P.order.length}`)),
+    el("div", { class: "les-formula" }, el("b", {}, "오늘 쓸 말"), el("span", {}, P.again ? `막힌 말 ${i + 1} / ${P.order.length}` : `${groups.length > 1 ? `${P.g + 1}묶음 / ${groups.length} · ` : ""}${i + 1} / ${P.order.length}`)),
     el("div", { class: "les-dots" }, P.order.map((_, j) => el("i", { class: j < i ? "ok" : j === i ? "now" : "" }))));
   const guide = el("div", { class: "les-guide" },
     el("span", { class: "les-tag" }, recall ? (P.again ? "막힌 말 한 번 더" : "② 뜻 보고 말하기") : "① 듣고 따라 말하기"),
-    el("p", {}, recall ? `이번엔 뜻만 보고 ${LNAME}로 말해 보세요.` : "소리를 듣고 눈에 담으세요. 🎤를 누르면 글자가 가려져요."));
+    el("p", {}, recall ? (P.again ? `뜻만 보고 ${LNAME}로 말해 보세요.` : `방금 들은 ${P.order.length}개를 뜻만 보고 ${LNAME}로 말해 보세요.`) : "소리를 듣고 눈에 담으세요. 🎤를 누르면 글자가 가려져요."));
   const nav = el("div", { class: "les-nav" },
-    el("button", { type: "button", disabled: i === 0 && !(recall && !P.again), onclick: back }, "‹ 이전"),
+    el("button", { type: "button", disabled: i === 0 && (P.again || (!recall && !P.g)), onclick: back }, "‹ 이전"),
     toList,
     el("button", { type: "button", onclick: advance }, "건너뛰기 ›"));
   const micCard = speakDrillCard({
@@ -5035,6 +5024,7 @@ function chainItems(chains) {
   return items;
 }
 function stepCourseBlitz(body) {
+  clearTimeout(CR_LES_TIMER);
   const p = CR.pkg;
   // 영어: 아직 시작 전이면 사슬로 채움. 사슬이 없으면 받아 오고, 못 받으면 예전 방식(같은 문장 세 번)으로
   const fresh = !CR.blitz || (CR.blitz.i === 0 && !(CR.blitz.scored || []).length && !CR.blitz.chainMode && CR.blitz.mode !== "retry");
@@ -5313,7 +5303,14 @@ function stepCourseBlitz(body) {
               el("button", { type: "button", disabled: B.i <= 0, onclick: () => { stopSpeak(); stopMyAudio(); if (rec) { try { rec.abort(); } catch {} } B.i = Math.max(0, B.i - 1); saveCR(); renderCourse(); } }, "‹ 이전"),
               el("button", { type: "button", onclick: goNext }, "건너뛰기 ›"))),
           bottomNav);
-        if (!ok) speak(it.ja); else passFx();
+        if (!ok) speak(it.ja);
+        else {
+          // 맞히면 다른 단계처럼 저절로 다음 문장으로(20번 누르지 않게). 결과를 더 보려고 카드를 건드리면 멈춤
+          passFx();
+          clearTimeout(CR_LES_TIMER);
+          CR_LES_TIMER = setTimeout(() => { if (nextBtn.isConnected && currentView === "course" && !COURSE_AWAY) goNext(); }, 1100);
+          body.querySelector(".blitz-res-scroll")?.addEventListener("pointerdown", () => clearTimeout(CR_LES_TIMER));
+        }
       },
     }),
     bottomNav);
@@ -5340,6 +5337,7 @@ async function gradeNow(body, items) {
 function showGraded(body, items, isTest) {
   const g = CR.graded;
   if (CR.redo && CR.redo.i < CR.redo.q.length) return redoCard(body, items);
+  body.className = "";
   const pts = g.reduce((n, x) => n + (x.verdict === "ok" ? 1 : x.verdict === "awkward" ? 0.5 : 0), 0);
   const pct = Math.round((pts / g.length) * 100);
   const pass = pct >= 70;
@@ -5364,32 +5362,65 @@ function showGraded(body, items, isTest) {
 }
 
 // 틀린 문장 다시 말하기: 한국어를 보고 다시 말함. 두 번째부터는 모범 답을 먼저 보여 주고 따라 말하게 함
+// 채점 뒤 「틀린 문장 다시 말하기」: 고친 문장과 까닭을 먼저 보고 → 🎤 를 누르면 가린 채 말하고 → 바로 채점.
+// 틀리면 그 자리에서 다시 말하기만(끝에서 또 나오지 않음). 예전에는 정답 없이 먼저 말하게 하고 틀리면 끝에서 정답과 함께 다시 나왔음
 function redoCard(body, items) {
+  clearTimeout(CR_LES_TIMER);
   const R2 = CR.redo;
-  const i = R2.q[R2.i];
-  const it = items[i];
-  const model = CR.graded[i]?.fix || it.expected;
-  const modelReading = CR.graded[i]?.fix_reading || it.reading || "";
-  const tries = R2.tries[i] || 0;
-  const sp = el("button", { class: "tool" }, "🔊 모범 답 듣기"); sp.onclick = () => speak(model, { btn: sp });
-  put(body, el("div", { class: "h" }, `🔁 다시 말하기 · 남은 ${R2.q.length - R2.i}개${tries ? ` · ${tries + 1}번째` : ""}`),
-    tries ? el("div", { class: "card" }, el("div", { class: "note" }, "모범 답을 듣고 그대로 말해 보세요"), el("div", { class: "model", lang: LANG }, model), el("div", { class: "model-tools" }, sp)) : null,
-    answerCard({ prompt: it.prompt, big: true, expect: model, expectReading: modelReading, hint: tries ? "" : "이번엔 고친 문장을 떠올리며 말해 보세요", onDone: (said, _sec, audioUrl) => {
-      const jg = judgeSpeech(model, said, modelReading), pct = jg.pct;
-      const ok = jg.ok;
-      if (ok) passFx();
-      R2.tries[i] = tries + 1;
-      if (ok) { R2.done[i] = true; addScore(3); }
-      else if (tries + 1 < 3) R2.q.push(i);
-      R2.i++; saveCR();
-      const sp2 = el("button", { class: "tool" }, "🔊"); sp2.onclick = () => speak(model, { btn: sp2 });
-      put(body, el("div", { class: "card ans" }, el("div", { class: "ans-emoji" }, ok ? "⭕" : "❌"),
-        el("div", { class: "note", lang: LANG }, "내 말: " + (said || "(무응답)") + ` · 일치 ${pct}%`),
-        el("div", { class: "model", lang: LANG }, model), el("div", { class: "model-tools", style: "justify-content:center" }, sp2, myAudioBtn(audioUrl, "🎙 내 발음")),
-        !ok && tries + 1 < 3 ? el("div", { class: "note tip" }, "이 문장은 끝에서 모범 답을 보며 한 번 더 해요.") : null,
-        el("button", { class: "primary", onclick: () => { stopSpeak(); stopMyAudio(); renderCourse(); } }, R2.i < R2.q.length ? "다음" : "결과로")));
-      if (!ok) speak(model);
-    } }));
+  const at = R2.i, i = R2.q[at], it = items[i], g = CR.graded[i] || {};
+  const model = g.fix || it.expected;
+  const modelReading = g.fix_reading || it.reading || "";
+  const retry = !!R2.retry;
+  R2.retry = false;
+  const halt = () => { clearTimeout(CR_LES_TIMER); stopSpeak(); stopMyAudio(); if (rec) { try { rec.abort(); } catch {} } };
+  const go = (n) => { halt(); R2.i = Math.max(0, n); saveCR(); renderCourse(); };
+  const okOf = (t) => judgeSpeech(model, t, modelReading).ok;
+  const mine = CR.answers[i]?.said || "";
+  const head = el("div", { class: "les-head" },
+    el("div", { class: "les-formula" }, el("b", {}, "틀린 문장 다시 말하기"), el("span", {}, `${at + 1} / ${R2.q.length}`)),
+    el("div", { class: "les-dots" }, R2.q.map((_, j) => el("i", { class: j < at ? "ok" : j === at ? "now" : "" }))));
+  const guide = el("div", { class: "les-guide" },
+    el("span", { class: "les-tag" }, retry ? "보고 다시 말하기" : "고친 문장 말하기"),
+    el("p", {}, g.why_ko || "고친 문장을 보고 들은 뒤 🎤를 누르세요. 누르면 글자가 가려져요.",
+      mine ? el("span", { class: "les-mine", lang: LANG }, "내 답: " + mine) : null));
+  const nav = el("div", { class: "les-nav" },
+    el("button", { type: "button", disabled: at === 0, onclick: () => go(at - 1) }, "‹ 이전"),
+    el("button", { type: "button", onclick: () => go(at + 1) }, "건너뛰기 ›"));
+  body.className = "step-fill-body les-fill";
+  put(body, head, guide, speakDrillCard({
+    target: model,
+    reading: modelReading,
+    ko: it.prompt,
+    maskMode: "open",
+    coverOnSpeak: !retry,
+    limit: 0,
+    cleanStage: true,
+    autoPlayAudio: !retry,
+    autoMic: retry,
+    passCheck: okOf,
+    onDone: (said) => {
+      const ok = okOf(said);
+      if (ok) { passFx(); addSpokenCount(1); if (!R2.done[i]) { R2.done[i] = true; addScore(3); } }
+      else speak(model);
+      R2.tries[i] = (R2.tries[i] || 0) + 1;
+      saveCR();
+      const sent = el("div");
+      mountKaraoke(sent, model, { reading: modelReading, maskMode: "open" }).revealAll(ok);
+      const res = speakResultCard({
+        ok,
+        label: ok ? "✓ 좋아요!" : said ? "다시 확인" : "정답",
+        target: model,
+        main: ok || !said ? sent : pronDiff(model, said, modelReading).node,
+        notes: el("div", { class: "spkc-res-ko" }, it.prompt),
+        heard: ok ? "" : said ? "내 말: " + said : "듣고 나서 🎤를 눌러 따라 말해 보세요",
+        onNext: () => go(at + 1),
+        onRetry: () => { halt(); R2.retry = true; saveCR(); renderCourse(); },
+        onTouch: () => clearTimeout(CR_LES_TIMER),
+      });
+      put(body, head, guide, res, nav);
+      if (ok) CR_LES_TIMER = setTimeout(() => { if (res.isConnected && currentView === "course" && !COURSE_AWAY) go(at + 1); }, 1200);
+    },
+  }), nav);
 }
 
 const EN_IRREG_MAP = {
@@ -6194,6 +6225,7 @@ function stepQa(body) {
     if (rec) { try { rec.abort(); } catch {} }
     CR.i = Math.max(0, Math.min(list.length, nextIdx));
     CR.qaPhase = "ask";
+    CR.qaRetry = false;
     saveCR();
     renderCourse();
   };
@@ -6202,7 +6234,11 @@ function stepQa(body) {
 
   // ---------- 화면 1: 원어민 질문 듣기 (모바일 1화면 최적화 — 군더더기 제거 & 글자 잘림 ZERO!) ----------
   if (phase === "ask") {
+    // 처음 듣는 질문은 다 듣고 나면 저절로 대답 화면으로 가서 마이크가 켜짐(「대답하기」를 누르지 않아도 됨).
+    // 다시 듣기·느리게를 누르거나 「‹ 질문」으로 돌아온 경우에는 넘기지 않고 기다림
+    let autoLive = CR.qaSeen !== CR.i;
     const askAgain = (slowMode = false) => {
+      autoLive = false;
       cf.setMood("ask", "speaking");
       speak(q.q_ja, { slow: slowMode, onEnd: () => cf.setMood("listen", "") });
     };
@@ -6218,9 +6254,15 @@ function stepQa(body) {
     });
     const qIdx = CR.i;
     setTimeout(() => {
-      if (currentView === "course" && !COURSE_AWAY && CR?.i === qIdx && (CR?.qaPhase || "ask") === "ask") {
-        askAgain(false);
-      }
+      const here = () => currentView === "course" && !COURSE_AWAY && CR?.i === qIdx && (CR?.qaPhase || "ask") === "ask" && stepsOf()[CR.step]?.[0] === "qa" && cf.el.isConnected;
+      if (!here()) return;
+      if (!autoLive) { askAgain(false); return; }
+      cf.setMood("ask", "speaking");
+      speak(q.q_ja, { onEnd: () => {
+        cf.setMood("listen", "");
+        if (!autoLive || !here()) return;
+        CR.qaSeen = qIdx; CR.qaPhase = "answer"; CR.qaAuto = true; saveCR(); renderCourse();
+      } });
     }, 240);
 
     const qaTop = el("div", { class: "qa-phase-top" },
@@ -6252,23 +6294,23 @@ function stepQa(body) {
         el("button", { class: "secondary qa-sm-btn", onclick: () => askAgain(true) }, "🐢 느리게"),
         el("button", { class: "secondary qa-sm-btn", onclick: () => askAgain(false) }, "🔊 다시"),
         el("button", { class: "primary qa-go-btn", style: "margin-top:0", onclick: () => { stopSpeak(); CR.qaPhase = "answer"; saveCR(); renderCourse(); } }, "🎙 대답하기 ▶")));
+    body.querySelector(".qa-ask-bar")?.addEventListener("pointerdown", () => { autoLive = false; CR.qaSeen = CR.i; });
     return;
   }
 
   // ---------- 화면 2: 내 대답 화면 (질문 전체 표시 + 군더더기 제거 + 1화면 집중 스피킹!) ----------
-  const maskPref = getPref("qaMaskMode", "cloze");
+  // 방식 고르기(보고 말하기·빈칸·백지)는 없앰: 처음엔 핵심 말을 가린 빈칸, 틀려서 다시 말할 땐 문장을 보여 줌
+  const qaRetry = !!CR.qaRetry;
+  const qaAuto = !!CR.qaAuto;
+  CR.qaAuto = false; CR.qaSeen = CR.i;
+  const maskPref = qaRetry ? "open" : "cloze";
   const qStrip = el("div", { class: "qa-q-strip" },
     el("button", { type: "button", class: "qa-q-back", onclick: () => { stopSpeak(); if (rec) { try { rec.abort(); } catch {} } CR.qaPhase = "ask"; saveCR(); renderCourse(); } }, "‹ 질문"),
     el("button", { type: "button", class: "qa-q-txt", onclick: () => speak(q.q_ja, { slow: false }) },
-      el("b", { lang: LANG }, q.q_ja),
-      q.q_ko ? el("span", {}, q.q_ko) : null),
+      showSub ? el("b", { lang: LANG }, q.q_ja) : el("b", {}, "질문 다시 듣기"),
+      showSub && q.q_ko ? el("span", {}, q.q_ko) : null),
     el("button", { type: "button", class: "vl-sp", title: "질문 다시 듣기", onclick: () => speak(q.q_ja, { slow: false }) }, "🔊"));
 
-  const modeBar = el("div", { class: "spk-mode-bar clean qa-mode-3", title: "답변 유도 방식" }, [
-    ["open", "🗣 보고 말하기"],
-    ["cloze", "🧩 빈칸 채우기"],
-    ["blind", "⚡ 백지 대답"],
-  ].map(([k, t]) => el("button", { type: "button", class: maskPref === k ? "on" : "", onclick: () => { setPref("qaMaskMode", k); renderCourse(); } }, t)));
 
   // 영어 입문·기초 전용: 백지 공포 방지 답변 시작 뼈대 칩 (1줄 가로 스크롤로 세로 절약)
   const starterRow = enFnd
@@ -6286,7 +6328,6 @@ function stepQa(body) {
   body.className = "step-fill-body";
   put(body,
     qStrip,
-    modeBar,
     starterRow,
     speakDrillCard({
       target: q.model_ja,
@@ -6298,6 +6339,7 @@ function stepQa(body) {
       limit: 8,
       cleanStage: true,
       canPrev: CR.i > 0,
+      autoMic: qaAuto || qaRetry,
       onPrev: () => goQaIdx(CR.i - 1),
       onSkip: () => goQaIdx(CR.i + 1),
       onDone: (said, sec, audioUrl) => {
@@ -6318,7 +6360,7 @@ function stepQa(body) {
         });
         if (ok && q.reaction_ja) {
           cfReact.setMood("smile", "speaking");
-          speak(q.reaction_ja, { onEnd: () => cfReact.setMood("smile", "") });
+          speak(q.reaction_ja, { onEnd: () => { cfReact.setMood("smile", ""); setTimeout(() => autoNext(700), 0); } });
         } else {
           speak(q.model_ja);
         }
@@ -6329,8 +6371,11 @@ function stepQa(body) {
           dk.revealAll(true);
         }
         const sp = el("button", { class: "tool" }, "🔊 모범 답변"); sp.onclick = () => speak(q.model_ja, { btn: sp });
-        const retryBtn = el("button", { class: "secondary", onclick: () => { stopSpeak(); stopMyAudio(); CR.qaPhase = "answer"; saveCR(); renderCourse(); } }, "↺ 다시 대답");
-        const nextBtn = el("button", { class: "primary", style: "margin-top:0", onclick: () => { stopSpeak(); stopMyAudio(); CR.i++; CR.qaPhase = "ask"; saveCR(); renderCourse(); } }, CR.i + 1 < list.length ? "다음 질문 ▶" : "오늘 정리 ▶");
+        const retryBtn = el("button", { class: "secondary", onclick: () => { stopSpeak(); stopMyAudio(); CR.qaPhase = "answer"; CR.qaRetry = true; saveCR(); renderCourse(); } }, "↺ 다시 대답");
+        const nextBtn = el("button", { class: "primary", style: "margin-top:0", onclick: () => { clearTimeout(CR_LES_TIMER); stopSpeak(); stopMyAudio(); CR.i++; CR.qaPhase = "ask"; CR.qaRetry = false; saveCR(); renderCourse(); } }, CR.i + 1 < list.length ? "다음 질문 ▶" : "오늘 정리 ▶");
+        // 맞히면 맞장구를 다 듣고 저절로 다음 질문으로. 결과를 더 보려고 화면을 건드리면 멈춤
+        let touched = false;
+        const autoNext = (ms) => { if (!ok || touched) return; clearTimeout(CR_LES_TIMER); CR_LES_TIMER = setTimeout(() => { if (nextBtn.isConnected && currentView === "course" && !COURSE_AWAY) nextBtn.click(); }, ms); };
 
         body.className = "";
         put(body,
@@ -6354,6 +6399,8 @@ function stepQa(body) {
               passFx({ vol: 0.12 });
             }, true) : null),
           el("div", { class: "row-btns step-bottom-bar" }, retryBtn, nextBtn));
+        [...body.children].forEach((ch) => { if (!ch.contains(nextBtn)) ch.addEventListener("pointerdown", () => { touched = true; clearTimeout(CR_LES_TIMER); }); });
+        if (ok && !q.reaction_ja) autoNext(1500);
       },
     }));
 }
