@@ -3088,8 +3088,29 @@ function openDaySummaryModal(pkg, dayNum) {
     (pkg.toeic || []).length ? el("div", { class: "sum-sec" },
       el("h4", {}, `5. 토익 핵심 포인트 (${pkg.toeic.length}세트)`),
       ...pkg.toeic.filter((t) => t.tag).map((t) => el("div", { class: "note", style: "margin:3px 0" }, `• Part ${t.part} · ${t.tag}`))) : null,
+    CR && CR.day === dayNum && !CR.study && !S.course?.done?.[dayNum] ? el("button", { class: "secondary", style: "width:100%;margin-top:12px", title: "이 회차의 문형은 그대로 두고 표현·단어·문장을 새로 만들어요", onclick: () => regenDay() }, "↻ 이 회차 새로 만들기") : null,
     el("button", { class: "primary", style: "margin-top:12px", onclick: closeModal }, "닫기"));
   $("#modal").hidden = false;
+}
+// 만들어 둔 회차가 마음에 안 들 때(어색한 문장 등) 새로 만들기. 문형과 장면은 그대로, 표현·단어·문장·강의를 새로 만든다.
+// 끝내지 않은 회차만. 하던 진행은 처음으로 돌아감
+async function regenDay() {
+  if (!CR) return;
+  const day = CR.day;
+  if (!confirm(`${day}회차 수업을 새로 만들까요?
+문형은 그대로이고 표현·단어·문장이 새로 바뀌어요. 이 회차에서 하던 진행은 처음으로 돌아가요. (20초쯤 걸려요)`)) return;
+  closeModal();
+  stopLecture(); stopToeicTimer(); stopLines(); stopSpeak(); stopMyAudio();
+  if (rec) { try { rec.abort(); } catch {} }
+  put($("#view-course"), el("div", { class: "card" }, thinkingEl(`${day}회차 수업을 새로 만드는 중 (20초쯤)`)));
+  try {
+    const r = await api("/api/course/package", { method: "POST", body: JSON.stringify({ n: day, regen: true }) });
+    CR = { key: S.course.key, day, step: 0, score: 0, pkg: r.pkg, review: r.review, plan: r.plan, i: 0, answers: [], graded: null, sv: 3 };
+    CR_BLITZ_NET = { fetching: false, err: "", waiting: false };
+    saveCR();
+    toast("새로 만들었어요", "gold");
+  } catch (e) { toast(e.message); }
+  renderCourse();
 }
 
 // ---------- 스픽(Speak) 스타일: 말한 문장 카운터 · 실시간 카라오케 · 3단계 빈칸 가림 스피킹 카드 ----------
