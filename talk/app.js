@@ -95,7 +95,7 @@ function setShowSub(on) {
   showSub = !!on;
   setPref("showSub", showSub ? "1" : "0");
 }
-let autoSend = getPref("autoSend") === "1"; // 음성 인식 후 바로 전송(언어별)
+let autoSend = getPref("autoSend") !== "0"; // 말이 끝나면 바로 보냄(기본). 설정에서 「확인 후 보내기」를 고른 사람만 확인 단계를 거침
 function setAutoSend(on) {
   autoSend = !!on;
   setPref("autoSend", autoSend ? "1" : "0");
@@ -2266,40 +2266,67 @@ function showReport(r, readonly = false) {
   $("#modal").hidden = false;
 }
 // 끝난 뒤 정리 연습: 「하려던 말」(한국어)만 보고 다시 말하기 → 한 단계 위 표현으로 바꿔 말하기. 맞힐 때까지(3번까지)
+// 회화 뒤 「다시 말하기 연습」: 고친 문장과 까닭을 먼저 보고 → 🎤 를 누르면 가린 채 말하고 → 말이 끝나면 바로 채점.
+// 틀리면 그 자리에서 다시 말하기만 둠(끝에서 또 나오지 않음). 코스 말하기 화면과 같은 카드(speakDrillCard).
+// 예전에는 정답 없이 뜻만 보고 말하게 한 뒤 「확인」을 눌러야 채점됐고, 틀리면 끝에서 정답과 함께 다시 나왔음(사용자 지적 12/3)
 function fixDrill(r) {
   const items = [
     ...(r.fixes || []).map((x) => ({ prompt: x.meant_ko || `이 말을 바르게: ${x.said}`, sub: `내가 한 말: ${x.said}`, model: x.natural, reading: x.reading || "", why: x.why })),
     ...(r.ups || []).map((x) => ({ prompt: `「${x.plain}」 대신 더 나은 말로 (${x.meaning_ko})`, sub: "한 단계 위 표현으로 바꿔 말하기", model: x.better, reading: x.reading || "", why: "" })),
   ];
-  const D = { q: items.map((_, i) => i), i: 0, tries: {}, ok: 0 };
+  const D = { i: 0, ok: 0, retry: false, first: {} };
   const sheet = $("#sheet");
   delete sheet.dataset.modal;
+  const halt = () => { stopSpeak(); stopMyAudio(); if (rec) { try { rec.abort(); } catch {} } };
   const step = () => {
-    if (D.i >= D.q.length) {
-      put(sheet, el("h2", {}, "다시 말하기 연습 끝"), el("div", { class: "report-top" }, el("div", { class: "stamp txt g-A" }, `${D.ok}/${items.length}`), el("div", {}, el("div", { class: "sub" }, "한 번에 맞힌 문장 수예요. 틀렸던 문장은 단어장 ⭐에 담아 두면 다시 나와요."))),
+    halt();
+    if (D.i >= items.length) {
+      sheet.classList.remove("fixd-sheet");
+      put(sheet, el("h2", {}, "다시 말하기 연습 끝"), el("div", { class: "report-top" }, el("div", { class: "stamp txt g-A" }, `${D.ok}/${items.length}`), el("div", {}, el("div", { class: "sub" }, "한 번에 맞힌 문장 수예요. ⭐를 누르면 복습함에 담겨요."))),
         items.map((it) => el("div", { class: "hard-item" }, el("b", { lang: LANG }, it.model), starBtn({ text: it.model, meaning_ko: it.prompt, kind: "sentence" }))),
         el("button", { class: "primary", style: "margin-top:12px", onclick: closeModal }, "닫기"));
       return;
     }
-    const k = D.q[D.i], it = items[k], tries = D.tries[k] || 0;
-    const sp = el("button", { class: "tool" }, "🔊 모범 듣기"); sp.onclick = () => speak(it.model, { btn: sp });
-    put(sheet, el("div", { class: "step-name" }, `다시 말하기 ${D.i + 1} / ${D.q.length}${tries ? " · 🔁 모범을 보고 다시" : ""}`),
-      tries ? el("div", { class: "card" }, el("div", { class: "note" }, "모범 문장을 듣고 따라 말하세요"), el("div", { class: "model", lang: LANG }, it.model), el("div", { class: "model-tools" }, sp)) : null,
-      answerCard({ prompt: it.prompt, sub: it.sub, big: true, expect: it.model, expectReading: it.reading, onDone: (said, _sec, audioUrl) => {
-        const jg = judgeSpeech(it.model, said, it.reading), pct = jg.pct;
-        const ok = jg.ok;
-        if (ok) passFx();
-        D.tries[k] = tries + 1;
-        if (ok && !tries) D.ok++;
-        if (!ok && tries + 1 < 3) D.q.push(k);
-        D.i++;
-        const sp2 = el("button", { class: "tool" }, "🔊"); sp2.onclick = () => speak(it.model, { btn: sp2 });
-        put(sheet, el("div", { class: "card ans" }, el("div", { class: "ans-emoji" }, ok ? "⭕" : "❌"), el("div", { class: "note" }, `내 말: ${said || "(무응답)"} · 일치 ${pct}%`),
-          el("div", { class: "model", lang: LANG }, it.model), it.why ? el("div", { class: "note tip" }, it.why) : null, el("div", { class: "model-tools", style: "justify-content:center" }, sp2, myAudioBtn(audioUrl, "🎙 내 발음"), starBtn({ text: it.model, meaning_ko: it.prompt, kind: "sentence" })),
-          !ok && tries + 1 < 3 ? el("div", { class: "note tip" }, "끝에서 모범 문장을 보며 한 번 더 해요.") : null,
-          el("button", { class: "primary", onclick: () => { stopSpeak(); stopMyAudio(); step(); } }, "다음")));
+    const k = D.i, it = items[k], retry = D.retry;
+    D.retry = false;
+    const okOf = (t) => judgeSpeech(it.model, t, it.reading).ok;
+    const head = el("div", { class: "step-name" }, `다시 말하기 ${k + 1} / ${items.length}`);
+    const guide = el("div", { class: "fixd-guide" },
+      it.sub ? el("div", { class: "note" }, it.sub) : null,
+      it.why ? el("div", { class: "note tip" }, it.why) : null);
+    sheet.classList.add("fixd-sheet");
+    put(sheet, head, guide, speakDrillCard({
+      target: it.model,
+      reading: it.reading,
+      ko: it.prompt,
+      maskMode: "open",
+      coverOnSpeak: true,
+      limit: 0,
+      cleanStage: true,
+      showAvatar: false,
+      autoPlayAudio: !retry,
+      autoMic: retry,
+      passCheck: okOf,
+      onSkip: () => { D.i = k + 1; step(); },
+      onDone: (said) => {
+        const ok = okOf(said);
+        if (ok) { passFx(); addSpokenCount(1); }
+        if (!(k in D.first)) { D.first[k] = ok; if (ok) D.ok++; }
+        const sent = el("div");
+        mountKaraoke(sent, it.model, { reading: it.reading, maskMode: "open" }).revealAll(ok);
         if (!ok) speak(it.model);
-      } }));
+        put(sheet, head, guide, speakResultCard({
+          ok,
+          label: ok ? "✓ 좋아요!" : said ? "다시 확인" : "정답",
+          target: it.model,
+          main: ok || !said ? sent : pronDiff(it.model, said, it.reading).node,
+          notes: el("div", { class: "spkc-res-ko" }, it.prompt),
+          heard: ok ? "" : said ? "내 말: " + said : "듣고 나서 🎤를 눌러 따라 말해 보세요",
+          onNext: () => { D.i = k + 1; step(); },
+          onRetry: () => { D.retry = true; step(); },
+        }));
+      },
+    }));
   };
   step();
   $("#modal").hidden = false;
@@ -2837,7 +2864,7 @@ function renderPlacement(root) {
     return;
   }
   put(root, el("div", { class: "h" }, `${PL.check ? "4주 진단" : "진단"} ${PL.i + 1} / ${P.length}`),
-    answerCard({ prompt: P[PL.i], hint: `${LNAME}로 말해 보세요. 모르면 「모르겠어요」.`, onDone: (said) => { PL.answers[PL.i] = said; PL.i++; renderCourse(); } }));
+    answerCard({ instant: false, prompt: P[PL.i], hint: `${LNAME}로 말해 보세요. 모르면 「모르겠어요」.`, onDone: (said) => { PL.answers[PL.i] = said; PL.i++; renderCourse(); } }));
 }
 
 // ---------- 실사 원어민 코치 엔진 (표정 3종: ask / listen / smile + 영상통화 프레임 + MP4 확장 슬롯) ----------
@@ -3689,7 +3716,7 @@ function speakDrillCard({ target, reading = "", ko = "", stageLabel = "", maskMo
 }
 
 // 말로 답하는 카드: 문제를 보여 주고, 마이크를 켜고, 다 말하면 onDone(말한 것, 초, 녹음URL)
-function answerCard({ prompt, sub, hint, lang = SPEECH, limit = 0, onDone, big = false, emoji = "", expect = "", expectReading = "", instant = false, autoStop = 0 }) {
+function answerCard({ prompt, sub, hint, lang = SPEECH, limit = 0, onDone, big = false, emoji = "", expect = "", expectReading = "", instant = true, autoStop = 0 }) {
   const isTarget = !lang.startsWith("ko");
   const live = el("div", { class: "ans-live", lang: isTarget ? LANG : "ko" }, "🎤 마이크를 누르고 말하세요");
   const typed = el("input", { class: "paste-title", placeholder: "말 대신 적어도 돼요", lang: isTarget ? LANG : "ko" });
@@ -3728,7 +3755,7 @@ function answerCard({ prompt, sub, hint, lang = SPEECH, limit = 0, onDone, big =
       onLive: (t) => {
         said = t; live.textContent = t || "듣고 있어요…";
         // 맞게 들리면 마이크를 다시 누르지 않아도 바로 채점
-        if (autoStop && expect && t && rec && similarity(expect, t, expectReading) >= autoStop) rec.stop();
+        if (expect && !lang.startsWith("ko") && t && rec && (autoStop ? similarity(expect, t, expectReading) >= autoStop : judgeSpeech(expect, t, expectReading).ok)) rec.stop();
       },
       onFinal: (t, audioUrl) => {
         clearInterval(timer);
@@ -5244,51 +5271,10 @@ function stepCourseBlitz(body) {
         const slow = el("button", { class: "tool" }, "🐢 천천히"); slow.onclick = () => speak(it.ja, { slow: true, btn: slow });
         const goNext = () => { stopSpeak(); stopMyAudio(); if (rec) { try { rec.abort(); } catch {} } B.i++; saveCR(); renderCourse(); };
         const nextBtn = el("button", { class: ok ? "primary" : "secondary", onclick: goNext }, B.i + 1 < total ? "다음 문장 ▶" : "결과 보기");
-        const retryBtn = el("button", { class: "secondary", onclick: () => { stopSpeak(); stopMyAudio(); if (rec) { try { rec.abort(); } catch {} } renderCourse(); } }, "↺ 다시 말하기");
+        const retryBtn = el("button", { class: ok ? "secondary" : "primary", onclick: () => { stopSpeak(); stopMyAudio(); if (rec) { try { rec.abort(); } catch {} } renderCourse(); } }, "↺ 다시 말하기");
 
-        // 틀렸을 때 카드 내부에서 바로 2회 입에 붙이는 즉시 교정 위젯 (기존 한↔일 단계의 교정 장점 흡수!)
-        let fixBox = null;
-        if (!ok) {
-          let fixReps = 0;
-          const fixBadge = el("div", { class: "bf-head" }, "❌ 틀린 부분 즉시 교정 (0 / 2회)");
-          const fixHeard = el("div", { class: "bf-heard", lang: LANG }, "원어민 음성을 듣고 아래 초록 마이크로 2번 따라 말해 보세요!");
-          const fixMic = el("button", { type: "button", class: "bf-mic" }, "🎙 따라 말하기 (0/2)");
-          const startFixRec = () => {
-            if (!SR) { toast("음성 인식이 안 되는 브라우저예요. '다시 말하기'로 입력해 주세요."); return; }
-            if (rec) { rec.stop(); return; }
-            stopSpeak();
-            fixMic.classList.add("on");
-            fixHeard.textContent = "듣고 있어요… 정확히 따라 말해 보세요";
-            startRec({
-              lang: SPEECH,
-              expect: it.ja,
-              expectReading: it.reading || "",
-              onLive: (t) => { fixHeard.textContent = t || "듣고 있어요…"; if (t && rec && judgeSpeech(it.ja, t, it.reading || "", 72).ok) rec.stop(); },
-              onFinal: (t) => {
-                fixMic.classList.remove("on");
-                if (!t.trim()) { fixHeard.textContent = "잘 못 들었어요. 다시 눌러 말해 보세요."; return; }
-                const fj = judgeSpeech(it.ja, t, it.reading || "", 72);
-                if (fj.ok) {
-                  fixReps++;
-                  addSpokenCount(1);
-                  passFx({ vol: 0.14 });
-                  fixBadge.textContent = fixReps >= 2 ? "✅ 즉시 교정 완료! (2 / 2회)" : `🟢 좋아요! 한 번 더 (${fixReps} / 2회)`;
-                  fixMic.textContent = fixReps >= 2 ? "✅ 교정 완료 · 다음으로 이동 중…" : `🎙 한 번 더 말하기 (${fixReps}/2)`;
-                  fixHeard.textContent = `인식: ${t}`;
-                  if (fixReps >= 2) {
-                    fixMic.disabled = true;
-                    setTimeout(() => { if (CR?.blitz === B) goNext(); }, 700);
-                  }
-                } else {
-                  fixHeard.textContent = `조금 달라요(${fj.pct}%): "${t}" — 한 번 더 정확히!`;
-                  speak(it.ja);
-                }
-              },
-            });
-          };
-          fixMic.onclick = startFixRec;
-          fixBox = el("div", { class: "blitz-fix-box" }, fixBadge, fixHeard, fixMic);
-        }
+        // 틀리면: 모범 소리가 나오고 「다시 말하기」(가리고 다시)가 큰 단추. 틀린 문장은 20문장 끝에 한 번 더 나옴.
+        // 예전의 「2번 따라 말하기」 상자는 같은 일을 세 겹으로 시켜서 없앰(사용자 지적 12/3).
 
         // 결과도 말하기 카드와 같은 틀(화면을 채우는 같은 크기의 카드 · 아래 단추 줄 같은 자리 · 맨 아래 단계 이동 줄 그대로).
         // 내용이 많은 「즉시 교정」은 카드 안에서만 스크롤 → 카드가 커졌다 작아졌다 하지 않음
@@ -5302,7 +5288,6 @@ function stepCourseBlitz(body) {
             LANG === "ja" && it.reading ? el("div", { class: "spk-reading" }, it.reading) : null,
             el("div", { class: "spk-hint-row" }, el("span", { class: "spk-hint-tag" }, "Hint"), el("span", {}, it.ko)),
             !ok ? el("div", { class: "note", lang: LANG, style: "text-align:center" }, "내 말(인식): " + (said || "(무응답)")) : null,
-            fixBox, // 틀렸을 때 바로 할 일(따라 말하기 2번)을 스크롤 없이 보이는 자리에
             el("div", { class: "spk-compare" }, sp, slow),
             pronSelfCheckBar(it.ja, audioUrl),
             !ok && said ? (() => {
@@ -5321,7 +5306,7 @@ function stepCourseBlitz(body) {
             ok ? altBtn(() => altCard(it.ja, "", it.ko)) : null),
             el("div", { class: "spkc-controls" },
               el("div", { class: "spkc-live-slot" },
-                el("span", { class: "spk-pill " + (ok ? "ok" : "bad") }, `${ok ? "✓ 완벽" : "즉시 교정"} · ${pct}%${ok && sec <= 5 ? ` · ⚡${sec.toFixed(1)}초` : ""}`)),
+                el("span", { class: "spk-pill " + (ok ? "ok" : "bad") }, `${ok ? "✓ 완벽" : "다시 해 봐요"} · ${pct}%${ok && sec <= 5 ? ` · ⚡${sec.toFixed(1)}초` : ""}`)),
               el("div", { class: "row-btns blitz-res-btns" }, retryBtn, nextBtn),
               el("div", { class: "spkc-sub-links" }, el("span", { class: "spkc-foot-link", style: "visibility:hidden" }, "·"))),
             el("div", { class: "vt-card-nav" },
