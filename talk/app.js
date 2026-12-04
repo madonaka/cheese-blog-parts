@@ -276,7 +276,8 @@ function showPickChip() {
     hidePickChip();
   } }, `☆ 「${text.length > 12 ? text.slice(0, 12) + "…" : text}」 단어장에`);
   document.body.append(pickChip);
-  const top = rect.top > 60 ? rect.top - 46 : rect.bottom + 8;
+  const touch = matchMedia("(pointer: coarse)").matches;
+  const top = touch ? Math.min(innerHeight - 56, rect.bottom + 34) : rect.top > 60 ? rect.top - 46 : rect.bottom + 8;
   pickChip.style.top = `${Math.max(8, top)}px`;
   pickChip.style.left = `${Math.min(innerWidth - pickChip.offsetWidth - 8, Math.max(8, rect.left + rect.width / 2 - pickChip.offsetWidth / 2))}px`;
 }
@@ -460,7 +461,7 @@ document.addEventListener("click", (e) => {
   if (LANG !== "en") return;
   if (getSelection() && !getSelection().isCollapsed) return;
   const t = e.target;
-  if (!t || t.closest?.("input, textarea, select, a, .choice, .en-ord-chip, .en-chk-pill, .esr-chip, .star, .mini, .tool, .primary, .secondary, .ghost-btn, .vt-ico-btn, .pat-mic-btn, .spkc-mic, .vp-btn, .vl-sp, .vl-del, .qa-q-back, .back-btn, .tabs")) return;
+  if (!t || t.closest?.("input, textarea, select, a, .choice, .en-ord-chip, .en-chk-pill, .esr-chip, .star, .mini, .tool, .primary, .secondary, .ghost-btn, .vt-ico-btn, .pat-mic-btn, .spkc-mic, .vp-btn, .vl-sp, .vl-del, .qa-q-back, .back-btn, .tabs, .read-text.tap, .rd-peek")) return;
   const host = t.closest?.('[lang="en"], .toeic-passage, .q-t, .cs-ja');
   if (!host) return;
   const hit = wordAtPoint(e.clientX, e.clientY);
@@ -6825,6 +6826,7 @@ function listenResult(root) {
 
 function renderRead() {
   const root = $("#view-read");
+  closeReadPeek();
   holdScroll(root, RM === "listen" ? `listen-${LS.phase}` : `read-${R.phase}`);
   if (RM === "listen") { renderListen(root); if (LS.phase !== "idle" && LS.phase !== "ready") root.prepend(backBar(LS.item?.title_ko || "듣기", goBack)); return; }
   if (!R.reading && S.reading && R.phase === "idle") { R.reading = S.reading; R.phase = "ready"; }
@@ -6902,29 +6904,150 @@ function beginReading() {
 function splitSentences(text) {
   return text.split(/\n{2,}/).map((para) => para.match(/[^。！？!?.]+[。！？!?.」』）)"']*\s*|[^。！？!?.]+$/g) || [para]);
 }
+// ---------- 읽기: 문장을 톡 누르면 아래에 그 문장의 뜻 · 낱말(읽는 법, 뜻) · ☆ 담기 · 듣기 ----------
+// 꾹 눌러 글자를 고르는 방식(pick-chip)은 폰에서 브라우저의 복사·검색 메뉴가 같은 자리에 떠서 못 씀(사용자 지적 12/4) → 톡 누르기로.
+// 풀이는 서버 /api/read/ruby 가 글 하나에 한 번 만들어 붙여 둔다(문장마다 ko 와 words). 보는 동안은 읽기 시계를 멈춤
+let RD_PEEK = null; // { el, sp, pausedAt }
+const stripWs = (x) => String(x || "").replace(/\s+/g, "");
+function readGloss(r) {
+  if (R.gloss?.id === r.id && !R.gloss.err) return R.gloss;
+  const G = R.gloss = { id: r.id, sentences: null, err: "", wait: [] };
+  api("/api/read/ruby", { method: "POST", body: JSON.stringify({ id: r.id }) })
+    .then((x) => { G.sentences = x.sentences || []; })
+    .catch((e) => { G.err = e.message || "풀이를 불러오지 못했어요."; })
+    .finally(() => { G.wait.splice(0).forEach((f) => f()); });
+  return G;
+}
+// 화면에서 자른 문장과 서버가 자른 문장이 다를 수 있어: 글자가 같은 문장 → 서로 품는 문장 → 본문에서의 자리 순으로 찾음
+function glossFor(G, sent, start) {
+  const list = G.sentences || [];
+  const key = stripWs(sent);
+  if (!key) return null;
+  let hit = list.find((x) => stripWs(x.ja) === key);
+  if (hit) return hit;
+  const mid = start + key.length / 2;
+  let acc = 0, byPos = null;
+  for (const x of list) { const n = stripWs(x.ja).length; if (!byPos && mid < acc + n) byPos = x; acc += n; }
+  if (byPos && (stripWs(byPos.ja).includes(key) || key.includes(stripWs(byPos.ja)))) return byPos;
+  hit = list.find((x) => { const j = stripWs(x.ja); return j.length > 3 && (j.includes(key) || key.includes(j)); });
+  return hit || byPos || null;
+}
+function closeReadPeek() {
+  const P = RD_PEEK;
+  if (!P) return;
+  RD_PEEK = null;
+  P.sp.classList.remove("peek");
+  P.el.remove();
+  if (P.pausedAt && R.phase === "reading" && R.t0) R.t0 += Date.now() - P.pausedAt; // 본 시간만큼 시계를 뒤로
+}
+function openReadPeek(r, sp, text, start, ev) {
+  const sent = text.trim();
+  if (!sent) return;
+  // 누른 자리의 낱말: 영어는 그 단어, 일본어는 문장 안에서 몇 번째 글자인지
+  let tapWord = "", tapOff = -1;
+  if (LANG === "en") tapWord = wordAtPoint(ev.clientX, ev.clientY)?.word || "";
+  else {
+    const cr = document.caretRangeFromPoint ? document.caretRangeFromPoint(ev.clientX, ev.clientY) : null;
+    if (cr && sp.contains(cr.startContainer) && cr.startContainer.nodeType === 3) {
+      // caretRangeFromPoint 는 글자 사이의 가까운 틈을 돌려주므로, 앞뒤 두 글자 가운데 실제로 손가락이 닿은 글자를 고름
+      const node = cr.startContainer;
+      let idx = cr.startOffset;
+      for (const i of [cr.startOffset - 1, cr.startOffset]) {
+        if (i < 0 || i >= node.length) continue;
+        const rg = document.createRange(); rg.setStart(node, i); rg.setEnd(node, i + 1);
+        if ([...rg.getClientRects()].some((q) => ev.clientX >= q.left && ev.clientX <= q.right && ev.clientY >= q.top && ev.clientY <= q.bottom)) { idx = i; break; }
+      }
+      tapOff = idx - (text.length - text.trimStart().length);
+    }
+  }
+  const pausedAt = RD_PEEK?.pausedAt || (R.phase === "reading" ? Date.now() : 0); // 다른 문장으로 옮겨 눌러도 멈춘 시간은 이어짐
+  if (RD_PEEK) { RD_PEEK.sp.classList.remove("peek"); RD_PEEK.el.remove(); }
+  hideWordPop(); hidePickChip();
+  const box = el("div", { class: "rd-peek" });
+  RD_PEEK = { el: box, sp, pausedAt };
+  sp.classList.add("peek");
+  const G = readGloss(r);
+  const wordRow = (w, hit) => el("div", { class: "rdp-w" + (hit ? " hit" : "") },
+    el("b", { lang: LANG }, w.w), w.r && w.r !== w.w ? el("span", { class: "rd" }, w.r) : null, el("span", { class: "mn" }, w.m || ""),
+    w.m ? starBtn({ text: w.w, reading: w.r || "", meaning_ko: w.m, kind: "word", ex_ja: sent, ex_ko: w.ko || "" }) : null);
+  // 영어: 누른 단어가 풀이 목록에 없으면 따로 뜻을 찾아 맨 위에 보여 줌
+  const tapSlot = el("div");
+  let tapAsked = false;
+  const draw = () => {
+    if (RD_PEEK?.el !== box) return;
+    const g = G.sentences ? glossFor(G, sent, start) : null;
+    const spk = el("button", { class: "tool", title: "이 문장 듣기" }, "🔊"); spk.onclick = () => speak(sent, { btn: spk });
+    let words = (g?.words || []).filter((w) => w.w && w.m).map((w) => ({ ...w, ko: g.ko || "" }));
+    let hitW = null;
+    if (LANG === "en" && tapWord) hitW = words.find((w) => w.w.toLowerCase() === tapWord.toLowerCase() || w.w.toLowerCase().split(/\s+/).includes(tapWord.toLowerCase())) || null;
+    else if (tapOff >= 0) hitW = words.find((w) => { for (let k = sent.indexOf(w.w); k >= 0; k = sent.indexOf(w.w, k + 1)) if (k <= tapOff && tapOff < k + w.w.length) return true; return false; }) || null;
+    if (hitW) words = [hitW, ...words.filter((w) => w !== hitW)];
+    if (LANG === "en" && tapWord && !hitW && !tapAsked) {
+      tapAsked = true;
+      const local = localQuickLookup(tapWord);
+      const show = (info) => { if (RD_PEEK?.el === box) tapSlot.replaceChildren(wordRow({ w: info.word || tapWord, r: info.reading_ko || "", m: info.meaning_ko || "뜻을 찾지 못했어요" }, true)); };
+      if (local) show(local);
+      else {
+        tapSlot.replaceChildren(el("div", { class: "rdp-w hit" }, el("b", { lang: LANG }, tapWord), el("span", { class: "mn" }, "뜻 찾는 중…")));
+        api("/api/vocab/lookup", { method: "POST", body: JSON.stringify({ word: tapWord, context: sent.slice(0, 260) }) }).then(show).catch(() => show({ word: tapWord }));
+      }
+    }
+    put(box,
+      el("div", { class: "rdp-head" }, el("b", {}, "누른 문장"),
+        el("div", { class: "rdp-acts" }, spk, g?.ko ? starBtn({ text: sent, meaning_ko: g.ko, kind: "sentence" }) : null,
+          el("button", { type: "button", class: "mini", title: "닫기", onclick: closeReadPeek }, "✕"))),
+      el("div", { class: "rdp-ja", lang: LANG }, sent),
+      g ? el("div", { class: "rdp-ko" }, g.ko || "이 문장의 뜻을 만들지 못했어요.")
+        : G.err ? el("div", { class: "rdp-ko" }, G.err + " 문장을 다시 눌러 보세요.")
+        : G.sentences ? el("div", { class: "rdp-ko" }, "이 문장의 풀이를 찾지 못했어요.")
+        : el("div", { class: "rdp-ko" }, thinkingEl("뜻과 낱말을 불러오는 중 (글마다 처음 한 번, 10~20초)")),
+      tapSlot,
+      words.length ? el("div", { class: "rdp-words" }, words.map((w) => wordRow(w, w === hitW))) : null);
+  };
+  draw();
+  if (!G.sentences && !G.err) G.wait.push(draw);
+  document.body.append(box);
+  // 누른 문장이 풀이 상자에 가려지면 위로 올림
+  requestAnimationFrame(() => { const rc = sp.getBoundingClientRect(); if (rc.bottom > innerHeight - box.offsetHeight - 12 || rc.top < 60) sp.scrollIntoView({ block: "center", behavior: "smooth" }); });
+}
+// 본문을 문장 조각으로 그리고, 조각을 누르면 풀이가 뜨게 함(읽는 중 화면과 「본문 다시 보기」가 같이 씀)
+function readTextEl(r, { paced = false, onSpan = null } = {}) {
+  let off = 0;
+  return el("div", { class: "read-text tap" + (paced ? " paced" : ""), lang: LANG }, splitSentences(r.text_ja).map((ss) =>
+    el("p", {}, ss.map((t) => {
+      const start = off;
+      off += stripWs(t).length;
+      const sp = el("span", { class: "rs" }, t);
+      sp.onclick = (e) => { if (getSelection() && !getSelection().isCollapsed) return; openReadPeek(r, sp, t, start, e); };
+      onSpan?.(sp, t);
+      return sp;
+    }))));
+}
 function renderReading(root) {
   if (R.pace === "aloud") return renderAloud(root);
   const r = R.reading;
-  const paras = splitSentences(r.text_ja);
   const spans = [];
-  const body = el("div", { class: "read-text" + (R.pace ? " paced" : ""), lang: LANG }, paras.map((ss) =>
-    el("p", {}, ss.map((t) => { const sp = el("span", {}, t); spans.push({ sp, len: t.replace(/\s/g, "").length }); return sp; }))));
-  const clock = el("b", { class: "clock" }, "0:00");
+  const body = readTextEl(r, { paced: !!R.pace, onSpan: (sp, t) => spans.push({ sp, len: t.replace(/\s/g, "").length }) });
+  readGloss(r); // 문장 풀이는 읽기 시작할 때 미리 받아 둠(누르면 바로 뜨게)
+  const clock = el("b", { class: "clock" }, fmtTime((Date.now() - R.t0) / 1000));
   put(root,
     el("div", { class: "read-head" }, el("div", {}, el("span", { class: "rd-genre" }, r.genreName), el("h2", { lang: LANG }, r.title_ja)), clock),
+    el("div", { class: "hint-line", style: "margin:0 0 8px" }, "모르는 문장은 톡 눌러 보세요. 뜻과 낱말이 아래에 나와요. 보는 동안은 시간이 멈춰요."),
     body,
-    el("button", { class: "primary sticky-done", onclick: () => { R.elapsed = (Date.now() - R.t0) / 1000; R.phase = "quiz"; renderRead(); window.scrollTo(0, 0); root.scrollTop = 0; } }, "다 읽었어요 → 문제 풀기"));
+    el("button", { class: "primary sticky-done", onclick: () => { closeReadPeek(); R.elapsed = (Date.now() - R.t0) / 1000; R.phase = "quiz"; renderRead(); window.scrollTo(0, 0); root.scrollTop = 0; } }, "다 읽었어요 → 문제 풀기"));
   // 페이스: 누적 글자 수가 경과 시간 × 속도에 닿은 문장까지 밝힘
   let acc = 0;
   const ends = spans.map((s) => (acc += s.len));
   R.timer = setInterval(() => {
+    if (RD_PEEK?.pausedAt) return; // 문장 풀이를 보는 동안은 시계와 페이스를 멈춤
     const sec = (Date.now() - R.t0) / 1000;
     clock.textContent = fmtTime(sec);
     if (!R.pace) return;
     const reach = (sec * R.pace * (LANG === "en" ? 5.5 : 1)) / 60;
     spans.forEach((s, i) => {
       const start = i ? ends[i - 1] : 0;
-      s.sp.className = ends[i] <= reach ? "past" : start <= reach ? "now" : "";
+      s.sp.classList.toggle("past", ends[i] <= reach);
+      s.sp.classList.toggle("now", ends[i] > reach && start <= reach);
     });
     const now = body.querySelector(".now");
     if (now && now !== R.lastNow) { R.lastNow = now; now.scrollIntoView({ block: "center", behavior: "smooth" }); }
@@ -7275,7 +7398,7 @@ function renderReadResult(root) {
       el("div", { class: "note tip" }, a.explain_ko))),
     el("div", { class: "h" }, "본문의 어려운 말"),
     el("div", { class: "hard" }, vocab.map(hardEl)),
-    el("details", { class: "card" }, el("summary", {}, "본문 다시 보기"), el("div", { class: "read-text", lang: LANG }, r.text_ja.split(/\n{2,}/).map((p) => el("p", {}, p)))),
+    el("details", { class: "card" }, el("summary", {}, "본문 다시 보기 · 문장을 누르면 뜻과 낱말"), readTextEl(r)),
     factNote(r), factSources(r),
     el("button", { class: "primary", onclick: () => { R.phase = "idle"; R.reading = null; R.result = null; renderRead(); } }, "다음 글"));
 }
@@ -8228,6 +8351,7 @@ let currentView = "home";
 function switchView(v) {
   if (v !== "course") { stopLecture(); stopToeicTimer(); dropStudy(); }
   currentView = v;
+  closeReadPeek();
   document.body.classList.toggle("in-lesson", v === "lesson" && !!S?.current && !TALK_HUB);
   syncCourseChrome();
   document.querySelectorAll("#tabs button").forEach((x) => x.classList.toggle("on", x.dataset.view === v));
