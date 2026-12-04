@@ -6485,7 +6485,7 @@ function fmtTime(sec) { return `${Math.floor(sec / 60)}:${String(Math.floor(sec 
 // ---------- 듣기·읽기 탭: 🎧 듣기 / 📖 읽기 ----------
 let RM = localStorage.getItem("readMode") || "listen";
 function rmSwitch() {
-  return el("div", { class: "seg-sw" }, [["listen", "🎧 듣기"], ["read", "📖 읽기"]].map(([k, t]) =>
+  return el("div", { class: "seg-sw" }, [["listen", "🎧 듣기"], ["read", "📖 읽기"], ["write", "✍️ 쓰기"]].map(([k, t]) =>
     el("button", { class: RM === k ? "on" : "", onclick: () => { RM = k; localStorage.setItem("readMode", k); renderRead(); } }, t)));
 }
 
@@ -6827,6 +6827,7 @@ function listenResult(root) {
 function renderRead() {
   const root = $("#view-read");
   closeReadPeek();
+  if (RM === "write") { holdScroll(root, `write-${WR.phase}`); return renderWrite(root); }
   holdScroll(root, RM === "listen" ? `listen-${LS.phase}` : `read-${R.phase}`);
   if (RM === "listen") { renderListen(root); if (LS.phase !== "idle" && LS.phase !== "ready") root.prepend(backBar(LS.item?.title_ko || "듣기", goBack)); return; }
   if (!R.reading && S.reading && R.phase === "idle") { R.reading = S.reading; R.phase = "ready"; }
@@ -6904,6 +6905,198 @@ function beginReading() {
 function splitSentences(text) {
   return text.split(/\n{2,}/).map((para) => para.match(/[^。！？!?.]+[。！？!?.」』）)"']*\s*|[^。！？!?.]+$/g) || [para]);
 }
+// ---------- 쓰기 연습(받아쓰기): 듣기·읽기 탭의 「✍️ 쓰기」 ----------
+// 영어: 낱말 철자(소리+뜻 → 철자) · 문장 받아쓰기(소리 → 문장). 일본어: 한자 낱말의 읽는 법 · 문장 받아쓰기(히라가나).
+// 문제는 서버 /api/write/set 이 이미 배운 말(코스·단어장·읽은 글)에서 모아 준다(새로 만들지 않음).
+// 엔터를 치면 바로 채점, 맞히면 저절로 다음, 틀린 것은 끝에 한 번만 다시 씀
+let WR = { phase: "idle", items: [], i: 0, wrong: [], round: 1, right: 0, loading: false };
+let WR_T = null;
+// 로마자 → 히라가나(폰에 일본어 자판이 없어도 kouen → こうえん). 끝에 남은 자음은 그대로 둬서 이어 칠 수 있게 함
+const ROMA_KANA = (() => {
+  const t = { a: "あ", i: "い", u: "う", e: "え", o: "お", n: "ん", "-": "ー" };
+  const rows = { k: "かきくけこ", s: "さしすせそ", t: "たちつてと", n: "なにぬねの", h: "はひふへほ", m: "まみむめも", r: "らりるれろ", g: "がぎぐげご", z: "ざじずぜぞ", d: "だぢづでど", b: "ばびぶべぼ", p: "ぱぴぷぺぽ" };
+  for (const [c, ks] of Object.entries(rows)) [..."aiueo"].forEach((v, i) => { t[c + v] = ks[i]; });
+  Object.assign(t, { ya: "や", yu: "ゆ", yo: "よ", wa: "わ", wo: "を", shi: "し", chi: "ち", tsu: "つ", fu: "ふ", ji: "じ", fa: "ふぁ", fi: "ふぃ", fe: "ふぇ", fo: "ふぉ", she: "しぇ", che: "ちぇ", je: "じぇ", ti: "ち", tu: "つ" });
+  const y = { k: "き", s: "し", t: "ち", n: "に", h: "ひ", m: "み", r: "り", g: "ぎ", z: "じ", d: "ぢ", b: "び", p: "ぴ", sh: "し", ch: "ち", j: "じ" };
+  for (const [c, k] of Object.entries(y)) [["a", "ゃ"], ["u", "ゅ"], ["o", "ょ"]].forEach(([v, sm]) => { t[c + (c.length > 1 || c === "j" ? "" : "y") + v] = k + sm; if (c === "j") t["jy" + v] = k + sm; });
+  return t;
+})();
+function romaToKana(str, final = false) {
+  const src = String(str || "").toLowerCase();
+  let out = "", i = 0;
+  const isC = (c) => /[bcdfghjkmprstwyz]/.test(c || "");
+  while (i < src.length) {
+    const c = src[i];
+    if (!/[a-z-]/.test(c)) { out += c; i++; continue; }
+    if (c === "n") {
+      const nx = src[i + 1];
+      if (nx === "n") { out += "ん"; i += /[aiueoy]/.test(src[i + 2] || "") ? 1 : 2; continue; } // nn → ん (뒤에 모음이 오면 ん+な행)
+      if (nx === "'") { out += "ん"; i += 2; continue; }
+      if (nx && !/[aiueoy]/.test(nx)) { out += "ん"; i++; continue; }
+      if (!nx) { out += final ? "ん" : "n"; i++; continue; }
+    }
+    if (isC(c) && src[i + 1] === c && c !== "n") { out += "っ"; i++; continue; } // 같은 자음 두 번 → っ
+    if (c === "t" && src.slice(i + 1, i + 3) === "ch") { out += "っ"; i++; continue; } // matcha → まっちゃ
+    let hit = false;
+    for (const len of [3, 2, 1]) {
+      const k = ROMA_KANA[src.slice(i, i + len)];
+      if (k && !(len === 1 && c === "n")) { out += k; i += len; hit = true; break; }
+    }
+    if (!hit) { out += c; i++; }
+  }
+  return out;
+}
+// 글자 단위 맞춤: 정답 글자마다 내가 맞게 쓴 글자인지(가장 긴 공통 부분열)
+function lcsMask(target, typed) {
+  const n = target.length, m = typed.length;
+  const d = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) d[i][j] = target[i] === typed[j] ? d[i + 1][j + 1] + 1 : Math.max(d[i + 1][j], d[i][j + 1]);
+  const mask = new Array(n).fill(false);
+  for (let i = 0, j = 0; i < n && j < m;) { if (target[i] === typed[j]) { mask[i] = true; i++; j++; } else if (d[i + 1][j] >= d[i][j + 1]) i++; else j++; }
+  return mask;
+}
+// 내가 쓴 것: 정답에 없는(더 쓰거나 잘못 쓴) 글자·낱말을 빨갛게
+function wrMine(mine, target, norm = (x) => x, sep = "") {
+  if (!mine.length) return null;
+  const keys = mine.map((x) => norm(x));
+  const mask = lcsMask(keys, target);
+  return el("div", { class: "wr-mine" }, el("span", { class: "lb" }, "내가 쓴 것"), mine.map((x, i) => [el("span", { class: mask[i] || !keys[i] ? "" : "b" }, x), sep]));
+}
+const wrNormWord = (x) => String(x || "").toLowerCase().replace(/[’‘]/g, "'").replace(/[^a-z0-9' -]/g, "").replace(/\s+/g, " ").trim();
+const wrLetters = (x) => String(x || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+function wrJudge(it, typedRaw) {
+  const typed = String(typedRaw || "").trim();
+  if (LANG === "en") {
+    if (it.type === "word") {
+      const a = wrNormWord(it.w), b = wrNormWord(typed);
+      const ok = a === b || wrLetters(a) === wrLetters(b);
+      const mask = lcsMask([...a], [...b]);
+      const show = String(it.w).length === a.length ? [...String(it.w)] : [...a]; // 대문자는 원래대로 보여 줌
+      return { ok, typed, node: el("div", { class: "wr-ans", lang: "en" }, show.map((ch, i) => el("span", { class: mask[i] || ok ? "g" : "b" }, ch))), mine: ok ? null : wrMine([...b], [...a]) };
+    }
+    // 문장: 낱말 단위. 대소문자·문장부호·줄임표(')는 봐줌
+    const tw = it.ja.split(/\s+/).filter(Boolean);
+    const a = tw.map(wrLetters), b = typed.split(/\s+/).map(wrLetters).filter(Boolean);
+    const ok = wrLetters(it.ja) === wrLetters(typed);
+    const mask = lcsMask(a, b);
+    const mw = typed.split(/\s+/).filter((w) => wrLetters(w));
+    return { ok, typed, node: el("div", { class: "wr-ans", lang: "en" }, tw.map((w, i) => [el("span", { class: mask[i] || ok ? "g" : "b" }, w), " "])), mine: ok ? null : wrMine(mw, a, wrLetters, " ") };
+  }
+  const kana = romaToKana(typed, true);
+  const strict = it.type === "word";
+  // 문장은 は/わ, を/お 같은 조사 소리는 같게 봄. 낱말은 로마자 zu·ji 로 칠 수밖에 없는 づ·ぢ 만 봐줌
+  const norm = strict ? (x) => normJaStr(x).replace(/づ/g, "ず").replace(/ぢ/g, "じ") : jaPhoneticNorm;
+  const a = norm(it.r), b = norm(kana);
+  const ok = !!a && (a === b || (!strict && normJaStr(it.ja) === normJaStr(typed)));
+  const shown = [...String(it.r || "")];
+  const mask = lcsMask(shown.map((c) => norm(c)), [...b]);
+  return { ok, typed: kana, node: el("div", { class: "wr-ans", lang: "ja" }, shown.map((ch, i) => el("span", { class: ok || mask[i] || !norm(ch) ? "g" : "b" }, ch))), mine: ok || !kana ? null : wrMine([...kana], shown.map((c) => norm(c)).filter(Boolean), norm) };
+}
+async function startWrite() {
+  if (WR.loading) return;
+  WR.loading = true; renderRead();
+  try {
+    const r = await api("/api/write/set", { method: "POST", body: JSON.stringify({ words: 6, sentences: 4 }) });
+    const items = [...(r.words || []).map((x) => ({ type: "word", ...x })), ...(r.sentences || []).map((x) => ({ type: "sent", ...x }))];
+    if (items.length < 3) toast("아직 쓸 말이 모자라요. 코스 수업이나 읽기를 한 번 하면 그 말로 문제가 나와요.");
+    else WR = { phase: "run", items, i: 0, wrong: [], round: 1, right: 0, loading: false };
+  } catch (e) { toast(e.message); }
+  WR.loading = false;
+  if (currentView === "read") renderRead();
+}
+function renderWrite(root) {
+  clearTimeout(WR_T);
+  if (WR.phase === "run") return renderWriteQ(root);
+  if (WR.phase === "done") {
+    const n = WR.items.length, miss = WR.wrong;
+    return put(root, el("div", { class: "card wr-card" },
+      el("div", { class: "wr-big" }, `${WR.right} / ${n}`),
+      el("div", { class: "level-desc", style: "text-align:center" }, miss.length ? `틀린 ${miss.length}개는 아래에 있어요. 한 번 더 써 보면 훨씬 잘 남아요.` : "다 맞혔어요 👏"),
+      miss.length ? el("div", { class: "rdp-words" }, miss.map((it) => el("div", { class: "rdp-w" },
+        el("b", { lang: LANG }, it.type === "word" ? it.w : it.ja), LANG === "ja" ? el("span", { class: "rd" }, it.r) : null, el("span", { class: "mn" }, it.type === "word" ? it.m : it.ko),
+        starBtn(it.type === "word" ? { text: it.w, reading: it.r || "", meaning_ko: it.m, kind: "word", ex_ja: it.ex || "" } : { text: it.ja, reading: it.r || "", meaning_ko: it.ko, kind: "sentence" })))) : null,
+      miss.length && WR.round === 1 ? el("button", { class: "primary", style: "margin-top:12px", onclick: () => { WR = { phase: "run", items: miss, i: 0, wrong: [], round: 2, right: 0, loading: false }; renderRead(); } }, `틀린 ${miss.length}개 다시 쓰기`) : null,
+      el("button", { class: miss.length && WR.round === 1 ? "secondary" : "primary", style: "width:100%;margin-top:8px", onclick: () => { WR = { phase: "idle", items: [], i: 0, wrong: [], round: 1, right: 0, loading: false }; startWrite(); } }, "새 문제 10개"),
+      el("button", { class: "secondary", style: "width:100%;margin-top:8px", onclick: () => { WR.phase = "idle"; renderRead(); } }, "끝내기")));
+  }
+  put(root, rmSwitch(),
+    el("div", { class: "card" },
+      el("div", { class: "level-desc" }, LANG === "en"
+        ? "배운 낱말의 철자를 써 보고, 문장을 듣고 받아써요. 새로 만드는 문제가 아니라 코스·단어장·읽은 글에서 나와요."
+        : "배운 한자 낱말의 읽는 법을 히라가나로 쓰고, 문장을 듣고 받아써요. 일본어 자판이 없어도 영어 자판으로 kouen 이라고 치면 こうえん 으로 바뀌어요."),
+      el("button", { class: "primary today-go", disabled: WR.loading, onclick: startWrite }, WR.loading ? "문제를 모으는 중…" : "✍️ 쓰기 시작 · 10문제"),
+      el("div", { class: "level-desc" }, "엔터를 치면 바로 채점해요. 틀린 것은 끝에 한 번만 다시 써요.")));
+}
+function renderWriteQ(root) {
+  const it = WR.items[WR.i];
+  if (!it) { WR.phase = "done"; return renderWrite(root); }
+  const en = LANG === "en", word = it.type === "word";
+  const sayText = word ? it.w : it.ja;
+  const listenFirst = en || !word; // 일본어 낱말 읽기는 소리를 먼저 들려주면 답이 되므로 채점 뒤에만
+  const spk = el("button", { type: "button", class: "wr-spk", title: "다시 듣기" }, "🔊 듣기");
+  const slow = el("button", { type: "button", class: "tool" }, "🐢 천천히");
+  spk.onclick = () => { speak(sayText, { btn: spk }); inp.focus(); };
+  slow.onclick = () => { speak(sayText, { slow: true, btn: slow }); inp.focus(); };
+  const inp = el(word ? "input" : "textarea", { class: "wr-input", rows: "2", lang: en ? "en" : "ja", autocomplete: "off", autocapitalize: "off", autocorrect: "off", spellcheck: "false", enterkeyhint: "done",
+    placeholder: en ? (word ? "철자를 써 보세요" : "들은 문장을 써 보세요") : (word ? "읽는 법 (예: kouen → こうえん)" : "들은 대로 히라가나로") });
+  if (!en) inp.addEventListener("input", (e) => { if (e.isComposing) return; const v = romaToKana(inp.value); if (v !== inp.value) inp.value = v; });
+  const koHint = !word && it.ko ? el("button", { type: "button", class: "ghost-btn", onclick: () => { koHint.replaceWith(el("div", { class: "wr-mean" }, it.ko)); inp.focus(); } }, "뜻 힌트 보기") : null;
+  // 일본어 낱말: 예문이 있으면 그 속에서 밑줄로 보여 줌
+  const exNode = () => {
+    const ex = String(it.ex || "");
+    const k = ex.indexOf(it.w);
+    if (!ex || k < 0) return null;
+    return el("div", { class: "wr-ex", lang: "ja" }, ex.slice(0, k), el("u", {}, it.w), ex.slice(k + it.w.length));
+  };
+  const result = el("div");
+  const okB = el("button", { type: "button", class: "primary", onclick: () => grade() }, "확인");
+  const skipB = el("button", { type: "button", class: "ghost-btn", onclick: () => grade(true) }, "모르겠어요");
+  const row = el("div", { class: "wr-row" }, skipB, okB);
+  let done = false;
+  const next = () => { clearTimeout(WR_T); stopSpeak(); WR.i++; renderRead(); };
+  function grade(giveUp = false) {
+    if (done) return;
+    if (!giveUp && !inp.value.trim()) { inp.focus(); return; }
+    done = true;
+    stopSpeak();
+    const j = wrJudge(it, giveUp ? "" : inp.value);
+    inp.disabled = true;
+    if (!en && !giveUp) inp.value = j.typed;
+    if (j.ok) { WR.right++; passFx(); } else WR.wrong.push(it);
+    const nextB = el("button", { type: "button", class: "primary", onclick: next }, WR.i + 1 < WR.items.length ? "다음 ▶" : "결과 보기 ▶");
+    const again = el("button", { type: "button", class: "tool" }, "🔊"); again.onclick = () => speak(sayText, { btn: again });
+    put(result, el("div", { class: "wr-res " + (j.ok ? "ok" : giveUp ? "no plain" : "no") },
+      el("div", { class: "wr-verdict" }, j.ok ? "✓ 맞았어요" : giveUp ? "정답" : "✗ 빨간 곳이 달라요"),
+      !en && it.type === "sent" ? el("div", { class: "wr-ans-top", lang: "ja" }, it.ja) : null,
+      j.node,
+      j.mine,
+      el("div", { class: "wr-mean" }, word ? it.m : it.ko || ""),
+      el("div", { class: "model-tools", style: "justify-content:center" }, again,
+        starBtn(word ? { text: it.w, reading: it.r || "", meaning_ko: it.m, kind: "word", ex_ja: it.ex || "" } : { text: it.ja, reading: it.r || "", meaning_ko: it.ko, kind: "sentence" }))));
+    row.replaceChildren(nextB);
+    if (!j.ok || !listenFirst) speak(sayText); // 틀렸으면 정답을 들려줌. 일본어 낱말은 맞혀도 소리를 한 번 들려줌
+    // 맞히면 저절로 다음. 결과를 건드리면 멈춤
+    if (j.ok) {
+      WR_T = setTimeout(() => { if (nextB.isConnected && currentView === "read" && RM === "write") next(); }, listenFirst ? 1200 : 2200);
+      result.addEventListener("pointerdown", () => clearTimeout(WR_T), { once: true });
+    } else nextB.focus();
+  }
+  inp.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); done ? next() : grade(); } });
+  put(root,
+    el("div", { class: "wr-top" },
+      el("button", { type: "button", class: "back-btn", onclick: () => { clearTimeout(WR_T); stopSpeak(); WR.phase = "idle"; renderRead(); } }, "‹ 그만"),
+      el("span", {}, `${WR.round === 2 ? "틀린 것 다시 · " : ""}${WR.i + 1} / ${WR.items.length}`),
+      el("span", { class: "wr-src" }, it.src || "")),
+    el("div", { class: "card wr-card" },
+      el("div", { class: "wr-tag" }, en ? (word ? (/\s/.test(it.w) ? "표현 철자" : "낱말 철자") : "문장 받아쓰기") : (word ? "한자 읽는 법" : "문장 받아쓰기")),
+      listenFirst ? el("div", { class: "model-tools", style: "justify-content:center" }, spk, slow) : null,
+      !en && word ? [exNode(), el("div", { class: "wr-kanji", lang: "ja" }, it.w)] : null,
+      word ? el("div", { class: "wr-mean" }, it.m) : koHint,
+      inp, result, row));
+  if (listenFirst) speak(sayText, { btn: spk });
+  setTimeout(() => inp.focus(), 60);
+}
+
 // ---------- 읽기: 문장을 톡 누르면 아래에 그 문장의 뜻 · 낱말(읽는 법, 뜻) · ☆ 담기 · 듣기 ----------
 // 꾹 눌러 글자를 고르는 방식(pick-chip)은 폰에서 브라우저의 복사·검색 메뉴가 같은 자리에 떠서 못 씀(사용자 지적 12/4) → 톡 누르기로.
 // 풀이는 서버 /api/read/ruby 가 글 하나에 한 번 만들어 붙여 둔다(문장마다 ko 와 words). 보는 동안은 읽기 시계를 멈춤
