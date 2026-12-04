@@ -6920,6 +6920,10 @@ const ROMA_KANA = (() => {
   Object.assign(t, { ya: "や", yu: "ゆ", yo: "よ", wa: "わ", wo: "を", shi: "し", chi: "ち", tsu: "つ", fu: "ふ", ji: "じ", fa: "ふぁ", fi: "ふぃ", fe: "ふぇ", fo: "ふぉ", she: "しぇ", che: "ちぇ", je: "じぇ", ti: "ち", tu: "つ" });
   const y = { k: "き", s: "し", t: "ち", n: "に", h: "ひ", m: "み", r: "り", g: "ぎ", z: "じ", d: "ぢ", b: "び", p: "ぴ", sh: "し", ch: "ち", j: "じ" };
   for (const [c, k] of Object.entries(y)) [["a", "ゃ"], ["u", "ゅ"], ["o", "ょ"]].forEach(([v, sm]) => { t[c + (c.length > 1 || c === "j" ? "" : "y") + v] = k + sm; if (c === "j") t["jy" + v] = k + sm; });
+  // 작은 글자: 일본어 자판처럼 x 나 l 을 앞에 붙임(xi → ぃ, xtu → っ). 외래어 소리(thi → てぃ 등)도 같이
+  const small = { a: "ぁ", i: "ぃ", u: "ぅ", e: "ぇ", o: "ぉ", ya: "ゃ", yu: "ゅ", yo: "ょ", tu: "っ", tsu: "っ", wa: "ゎ" };
+  for (const [k, v] of Object.entries(small)) { t["x" + k] = v; t["l" + k] = v; }
+  Object.assign(t, { thi: "てぃ", dhi: "でぃ", dhu: "でゅ", twu: "とぅ", dwu: "どぅ", wi: "うぃ", we: "うぇ", va: "ゔぁ", vi: "ゔぃ", vu: "ゔ", ve: "ゔぇ", vo: "ゔぉ", tsa: "つぁ", tsi: "つぃ", tse: "つぇ", tso: "つぉ" });
   return t;
 })();
 function romaToKana(str, final = false) {
@@ -6939,7 +6943,7 @@ function romaToKana(str, final = false) {
     if (isC(c) && src[i + 1] === c && c !== "n") { out += "っ"; i++; continue; } // 같은 자음 두 번 → っ
     if (c === "t" && src.slice(i + 1, i + 3) === "ch") { out += "っ"; i++; continue; } // matcha → まっちゃ
     let hit = false;
-    for (const len of [3, 2, 1]) {
+    for (const len of [4, 3, 2, 1]) {
       const k = ROMA_KANA[src.slice(i, i + len)];
       if (k && !(len === 1 && c === "n")) { out += k; i += len; hit = true; break; }
     }
