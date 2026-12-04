@@ -24,6 +24,7 @@
    - **한 번에 `doing`은 하나만.** 새 티켓 시작 시 이미 다른 `doing`이 있으면 사용자에게 확인(계속 둘지/전환할지) 후 진행한다.
 7. **회의록:** `meetings/YYYY-MM-DD.md`, frontmatter(`date`·`title`·`dept`) + 본문 섹션(배경 / 오늘 정한 것 / 아직 안 정한 것 / 확인된 구조 / 다음 액션 / 발행한 티켓). 관리자 페이지 회의록 탭에서 목록으로 표시된다.
    - **`dept`(부서) 필수** = 5개 직제 중 하나(`콘텐츠`·`기술`·`스토어`·`회사운영`·`전략`). "직제 조직"(`org_chart.html`)이 이 태그를 세어 부서별 회의 수를 자동 집계하므로 빠지면 미집계로 샌다. 회의록 작성은 `meeting-notes-writer` 스킬을 따른다. (시즌 이니셔티브는 별개 축 `project:`로 해당 시에만 추가 — 예: `Luminary`.)
+8. **앱 버전 배지(talk·gym):** 헤더 앱 이름 옆 `vNN` 배지는 그 앱 `index.html` 의 `app.js?v=NN` 숫자를 그대로 보여 준다(`app-version-badge.js`). 화면을 배포할 때마다 이 숫자를 하나 올린다(app.js 를 안 고쳤어도). 커밋 제목도 `talk vNN: …`, `gym vNN: …` 처럼 같은 번호로 쓴다.
 
 ## 🛠 기술 스택 & 데이터베이스
 - **DB:** Firestore (`asia-northeast3`). 관리자 열람 컬렉션(`refunds` 등)은 `if true` 룰 적용 상태.
