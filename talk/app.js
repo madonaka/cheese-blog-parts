@@ -5293,7 +5293,8 @@ function stepCourseBlitz(body) {
       return;
     }
   }
-  if (!CR.blitz || (!CR.blitz.spiral && CR.blitz.i === 0)) {
+  // 「헷갈린 문장만 다시 말하기」(mode retry)는 여기서 새 묶음으로 갈아 끼우지 않음: 그 묶음에는 spiral 표시가 없어 첫 문장에서 통째로 새로 만들어졌음(사용자 지적 12/5)
+  if (!CR.blitz || (!CR.blitz.spiral && CR.blitz.i === 0 && CR.blitz.mode !== "retry")) {
     const defTarget = Number(getPref("courseBlitzCount", "18")) || 18;
     const target = [15, 18, 30, 45].includes(defTarget) ? defTarget : 18;
     const seeded = seedCourseBlitzSpiral(p, target);
