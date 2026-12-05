@@ -96,6 +96,16 @@
     return v;
   };
   G.setCount = (s) => (s?.exercises || []).reduce((n, e) => n + e.sets.length, 0);
+  G.cardioMin = (s) => (s?.cardio || []).reduce((a, c) => a + (c.minutes || 0), 0);
+  // 그날 실제로 한 운동을 짧게: 유산소(분) + 세트를 남긴 종목들. 유산소날에 머신을 더한 경우도 함께 보인다.
+  G.dayParts = (s) => {
+    const parts = [];
+    const min = G.cardioMin(s);
+    if (min || s?.cardio?.length || s?.type === "유산소") parts.push(min ? `유산소 ${min}분` : "유산소");
+    for (const e of s?.exercises || []) if (e.sets?.length) parts.push(`${e.name} ${e.sets.length}세트`);
+    return parts;
+  };
+  G.liftCount = (s) => (s?.exercises || []).filter((e) => e.sets?.length).length;
 
   // 이번 주(월~일) 요약
   G.weekSummary = (sessions, today) => {

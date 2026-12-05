@@ -231,10 +231,15 @@
         ctaAction = () => switchView("coach");
       }
     } else if (t) {
-      const min = (t.cardio || []).reduce((a, c) => a + (c.minutes || 0), 0);
-      title = t.type === "유산소" ? "유산소 기록됨" : (t.typeNote || "오늘 기록");
-      sub = min ? `유산소 ${min}분 완료 · 다음 웨이트 ${nt}루틴` : `다음 웨이트 ${nt}루틴`;
-      ringEl = G.ring(Math.min(1, min / 30), min ? `${min}` : "✓", min ? "분" : "기록");
+      const min = G.cardioMin(t);
+      const lifts = G.liftCount(t);
+      const parts = G.dayParts(t);
+      if (t.type === "유산소") title = lifts ? `유산소 + 머신 ${lifts}종목` : "유산소 기록됨";
+      else title = t.typeNote || "오늘 기록";
+      sub = parts.length ? `${parts.join(" · ")} · 다음 웨이트 ${nt}루틴` : `다음 웨이트 ${nt}루틴`;
+      ringEl = min || !lifts
+        ? G.ring(Math.min(1, min / 30), min ? `${min}` : "✓", min ? "분" : "기록")
+        : G.ring(1, `${G.setCount(t)}`, "세트");
       ctaTitle = "코치와 대화 이어가기";
       ctaSub = "컨디션·일정 조정하기";
       ctaAction = () => switchView("coach");
@@ -379,19 +384,26 @@
     // 상태 3: 완료됨 또는 유산소 세션
     if (t.finished || !weightNow) {
       const isCardio = t.type === "유산소";
-      const min = (t.cardio || []).reduce((a, c) => a + (c.minutes || 0), 0);
+      const min = G.cardioMin(t);
+      const lifts = G.liftCount(t);
+      const parts = G.dayParts(t);
       const summaryTxt = weightNow
-        ? `${G.setCount(t)}세트 · ${G.num(G.volume(t))}kg 완료`
+        ? `${G.setCount(t)}세트 · ${G.num(G.volume(t))}kg 완료${min ? ` · 유산소 ${min}분` : ""}`
+        : lifts ? `${G.setCount(t)}세트${min ? ` · ${min}분` : ""}`
         : isCardio ? (min ? `유산소 ${min}분 기록됨` : "유산소 세션 진행 중") : (t.typeNote || "오늘 기록됨");
+      const hudTitle = weightNow ? `${t.type}루틴 완료`
+        : isCardio ? (lifts ? `유산소 + 머신 ${lifts}종목` : "유산소")
+        : (lifts ? `오늘 기록 · ${lifts}종목` : "오늘 기록");
       hud.replaceChildren(
         el("div", { class: "hud-row" },
           el("div", { class: "hud-left" },
             el("span", { class: "hud-dot done" }),
-            el("b", {}, weightNow ? `${t.type}루틴 완료` : (isCardio ? "유산소" : "오늘 기록")),
+            el("b", {}, hudTitle),
             el("span", {}, summaryTxt)),
           el("div", { class: "hud-btns" },
             weightNow ? el("button", { class: "hud-list-btn", type: "button", onclick: openRoutineDrawer }, "운동 목록") : null,
             !weightNow ? el("button", { class: "hud-start-btn", type: "button", onclick: () => send(`${S.nextType}루틴 시작할게`) }, `${S.nextType} 시작`) : null)));
+      if (!weightNow && lifts) hud.append(el("div", { class: "hud-parts" }, parts.map((p) => el("span", {}, p))));
       return;
     }
 
