@@ -1498,7 +1498,43 @@ function enNameTokens(target) {
   }
   return out;
 }
+// 말하다가 틀린 것 같아 고쳐 말한 경우를 살림(사용자 요청 12/5: 「중간에 다시 말하면 무조건 처음부터 다시 말해야 한다」).
+// 들은 말 그대로는 틀렸지만, 이어진 한 덩이(틀리게 말한 부분)를 덜어 내면 모범과 맞을 때 맞은 것으로 봄.
+//   "I want… I need water." → "I want" 를 덜어 냄(처음부터 다시 말함)
+//   "この書類に なまえをかって 名前を書いてください" → 가운데 덩이를 덜어 냄(틀린 데부터 다시 말함)
+// 덜어 내는 것은 한 덩이뿐이고 2낱말(일본어는 2글자) 이상이어야 함. 남은 말은 예전과 똑같은 잣대로 채점하므로 느슨해지지 않음
+let JUDGE_FIX_MEMO = { k: "", v: null };
 function judgeSpeech(target, said, reading = "", base = 75) {
+  const r = judgeSpeechRaw(target, said, reading, base);
+  if (r.ok) return r;
+  const key = [target, said, reading, base].join(String.fromCharCode(1));
+  if (JUDGE_FIX_MEMO.k !== key) JUDGE_FIX_MEMO = { k: key, v: judgeRepaired(target, String(said || ""), reading, base) };
+  return JUDGE_FIX_MEMO.v || r;
+}
+function judgeRepaired(target, said, reading, base) {
+  const en = LANG === "en";
+  const units = en ? said.trim().split(" ").filter(Boolean) : [...said].filter((c) => !" 　、。,.!?！？".includes(c));
+  const tLen = en ? normEnTokens(target).length : [...normJaStr(reading || target)].length;
+  const n = units.length, extra = n - tLen;
+  const minCut = 2;
+  if (!tLen || n < tLen + (en ? 1 : 0) || n > tLen * 4 + 8) return null;
+  const lo = Math.max(minCut, Math.floor(extra * 0.5)), hi = Math.min(n - 1, Math.max(minCut, extra * 2 + (en ? 2 : 6)));
+  const until = Date.now() + 40; // 말하는 동안 여러 번 불리므로 오래 붙잡지 않음
+  // 고쳐 말하면 뒤쪽이 맞는 말이므로 앞에서부터 덜어 내 봄. 덜어 낼 길이는 남는 길이(extra)에 가까운 것부터
+  const lens = [];
+  for (let L = lo; L <= hi; L++) lens.push(L);
+  lens.sort((x, y) => Math.abs(x - extra) - Math.abs(y - extra));
+  for (const L of lens) {
+    for (let i = 0; i + L <= n; i++) {
+      if (Date.now() > until) return null;
+      const cand = [...units.slice(0, i), ...units.slice(i + L)].join(en ? " " : "");
+      const r = judgeSpeechRaw(target, cand, reading, base);
+      if (r.ok) return { ...r, fixed: true };
+    }
+  }
+  return null;
+}
+function judgeSpeechRaw(target, said, reading = "", base = 75) {
   said = String(said || "");
   if (!said.trim()) return { ok: false, pct: 0, why: "" };
   if (LANG === "en") {
@@ -1535,6 +1571,7 @@ function judgeSpeech(target, said, reading = "", base = 75) {
   tries.push([[...strip(target)], [...strip(said)]]);
   let best = null;
   const isKanji = (c) => /[一-鿿㐀-䶿々]/.test(c);
+  const saidKata = [...said].some((c) => c >= "ァ" && c <= "ヶ");
   for (const [ti, [t, h]] of tries.entries()) {
     if (!t.length) continue;
     const hitT = lcsSeq(t, h), hitH = lcsSeq(h, t);
@@ -1551,6 +1588,12 @@ function judgeSpeech(target, said, reading = "", base = 75) {
         const tg = t.slice(i0, i), hg = h.slice(j0, j);
         if (tg.length === 1 && hg.length === 1 && JA_PARTICLES.has(tg[0]) && JA_PARTICLES.has(hg[0])) particle ||= `조사 「${tg[0]}」가 「${hg[0]}」로 들렸어요`;
         else if (ti === tries.length - 1 && tg.length && hg.length && hg.every(isKanji) && !tg.some(isKanji) && tg.length <= hg.length * 3) {
+          for (let k = i0; k < i; k++) hitT[k] = true;
+          for (let k = j0; k < j; k++) hitH[k] = true;
+        }
+        // 거꾸로: 모범은 한자(熱)인데 인식이 가나(ネツ)로 적은 자리. 읽는 법이 없는 문장(복습의 예문 등)에서는 견줄 길이 없어 늘 틀렸다고 나왔음(사용자 지적 12/5).
+        // 읽는 법이 없고 인식 결과에 가타카나가 섞여 있을 때만(히라가나로만 들린 딴 말까지 봐주지 않게), 그 자리의 가나 길이가 한자 읽기로 있을 법한 길이(한 글자에 1~2자 남짓)면 같은 말로 봐 줌
+        else if (ti === tries.length - 1 && !reading && saidKata && tg.length && hg.length && tg.every(isKanji) && !hg.some(isKanji) && hg.length >= tg.length && hg.length <= tg.length * 2 + 1) {
           for (let k = i0; k < i; k++) hitT[k] = true;
           for (let k = j0; k < j; k++) hitH[k] = true;
         }
@@ -3534,6 +3577,15 @@ function speakDrillCard({ target, reading = "", ko = "", stageLabel = "", maskMo
   if (hintB) hintB.onclick = () => { kar.peekHint(); onPeekHint?.(); };
   typeToggle.onclick = () => { if (recording) cancelRec(); typeRow.hidden = !typeRow.hidden; if (!typeRow.hidden) typed.focus(); };
 
+  // 말이 끊겼는지 확인: 아직 말하는 중이거나 문장 가운데면 더 기다렸다가 다시 봄
+  function qCheck() {
+    if (!(rec && rec === myRec && recording)) return;
+    const left = rec.quietLeft(quietStop);
+    if (left > 50) { qTimer = setTimeout(qCheck, left); return; }
+    sec = (qLive - t0) / 1000;
+    rec.stop();
+  }
+
   function finish(said, audioUrl, spoken) {
     if (doneFired) return;
     doneFired = true;
@@ -3580,7 +3632,7 @@ function speakDrillCard({ target, reading = "", ko = "", stageLabel = "", maskMo
           rec.stop();
           return;
         }
-        if (quietStop && t) qTimer = setTimeout(() => { if (rec && rec === myRec && recording) { sec = (qLive - t0) / 1000; rec.stop(); } }, quietStop);
+        if (quietStop && t) qTimer = setTimeout(qCheck, quietStop);
       },
       onAbort: () => { clearTimeout(qTimer); clearInterval(timer); recording = false; },
       onError: () => cancelRec("마이크를 켜지 못했어요. 🎤를 눌러 주세요."),
@@ -3770,6 +3822,13 @@ function answerCard({ prompt, sub, hint, lang = SPEECH, limit = 0, onDone, big =
     micB.classList.toggle("on", state === "recording");
   }
   function clearTimers() { clearInterval(timer); clearTimeout(qTimer); timer = null; qTimer = null; }
+  // 말이 끊겼는지 확인: 아직 말하는 중이거나 문장 가운데면 더 기다렸다가 다시 봄
+  function qCheck() {
+    if (!(card.isConnected && rec && rec === myRec && state === "recording")) return;
+    const left = rec.quietLeft(quietStop);
+    if (left > 50) { qTimer = setTimeout(qCheck, left); return; }
+    rec.stop();
+  }
   function startMic() {
     if (!SR) { toast("음성 인식이 안 되는 브라우저예요. 적어서 답해 주세요."); return; }
     said = ""; lastAudio = null; live.textContent = "듣고 있어요…";
@@ -3795,7 +3854,7 @@ function answerCard({ prompt, sub, hint, lang = SPEECH, limit = 0, onDone, big =
         // 맞게 들리면 마이크를 다시 누르지 않아도 바로 채점
         if (expect && !lang.startsWith("ko") && t && rec && (autoStop ? similarity(expect, t, expectReading) >= autoStop : judgeSpeech(expect, t, expectReading).ok)) { rec.stop(); return; }
         // quietStop: 틀린 답이어도 말이 끊기면(그동안 새로 들린 말이 없으면) 마이크를 끄고 채점
-        if (quietStop && t) qTimer = setTimeout(() => { if (card.isConnected && rec && rec === myRec && state === "recording") rec.stop(); }, quietStop);
+        if (quietStop && t) qTimer = setTimeout(qCheck, quietStop);
       },
       onAbort: () => { clearTimers(); },
       onError: () => {
@@ -8507,6 +8566,11 @@ function startRec({ onFinal, onLive, lang = SPEECH, expect = "", expectReading =
   const t0 = Date.now();
   const text = () => [acc, part.trim()].filter(Boolean).join(" ");
   let finished = false;
+  // 「말이 끊겼나」를 재는 값. 인식 결과가 한동안 안 온다고 말이 끝난 것은 아님:
+  // 폰에서는 한 토막(「この書類に」)이 끝나면 인식을 새로 시작하고, 다음 결과는 그 토막이 끝나야 옴.
+  // 그사이 말하는 중인데 틀렸다고 채점한 일이 있었음(사용자 지적 12/5). 그래서 말소리가 잡히는 동안은 끊긴 것으로 보지 않음
+  let speaking = false, lastAct = Date.now();
+  const bare = (x) => [...String(x || "")].filter((c) => !" 　、。,.!?！？".includes(c)).length;
 
   // 병렬 오디오 녹음(내 발음 다시 듣기용)
   let mediaStream = null, mediaRec = null, mediaChunks = [];
@@ -8543,6 +8607,13 @@ function startRec({ onFinal, onLive, lang = SPEECH, expect = "", expectReading =
     // onend 가 안 오는 브라우저가 있어도 마이크가 켜진 채로 굳지 않게 1.5초 뒤 강제로 끝낸다
     stop() { stopped = true; try { r?.stop(); } catch {} setTimeout(() => finish(), 1500); },
     abort() { cancelled = stopped = true; try { r?.abort(); } catch {} setTimeout(() => finish(), 200); },
+    // 말이 끊긴 것으로 보려면 앞으로 몇 밀리초를 더 기다려야 하는지(0 이하면 끊긴 것).
+    // 말하는 중이면 계속 기다리고, 들은 말이 기대하는 문장의 70%에 못 미치면(아직 문장 가운데) 1.6배 더 기다림
+    quietLeft(ms) {
+      if (speaking) return 500;
+      const need = expect && bare(text()) < bare(expect) * 0.7 ? ms * 1.6 : ms;
+      return need - (Date.now() - lastAct);
+    },
     // 소리 내어 읽기 등 연속 모드에서 다음 문장으로 넘어갈 때 이전 문장 인식 버퍼를 깨끗이 비우고 새 기대 문장으로 재시작
     resetText(nextExpect = "", nextReading = "") {
       resetting = true;
@@ -8588,8 +8659,11 @@ function startRec({ onFinal, onLive, lang = SPEECH, expect = "", expectReading =
         for (let k = 0; k < last.length; k++) { const sc = similarity(expect, acc + last[k].transcript, expectReading); if (sc > best) { best = sc; part = last[k].transcript; } }
       }
       fails = 0;
+      lastAct = Date.now();
       onLive(text());
     };
+    r.onspeechstart = () => { speaking = true; lastAct = Date.now(); };
+    r.onspeechend = () => { speaking = false; lastAct = Date.now(); };
     r.onerror = (e) => {
       if (e.error === "no-speech" || e.error === "aborted" || e.error === "network") return; // 다시 듣기로 넘어감
       cancelled = stopped = true;
@@ -8598,6 +8672,7 @@ function startRec({ onFinal, onLive, lang = SPEECH, expect = "", expectReading =
       try { onError?.(e.error); } catch {}
     };
     r.onend = () => {
+      speaking = false;
       if (resetting) {
         resetting = false;
         acc = "";
