@@ -521,23 +521,28 @@
       basis = "측정이 적어서, 주 3회 웨이트 + 단백질 하루 100g 이상을 지킨 초보자에게 흔한 범위로 계산";
     }
     const f1 = (v) => (Math.round(v * 10) / 10).toFixed(1);
+    // 그림은 목표·로드맵의 단계 그림을 그대로 쓴다: 지금 = 진행 중 단계, 12주 뒤 = 그다음 단계(3~6개월 차), 6개월 = 그 다음(6~10개월 차).
     let figs = null;
-    if (last?.bodyFat && G.bodyFigure) {
+    if (last?.bodyFat) {
+      const stages = buildRoadmapData(S).stages;
+      const nowIdx = Math.max(0, stages.findIndex((st) => st.status === "now"));
+      const at = (i) => stages[Math.min(stages.length - 1, nowIdx + i)];
       const midFat = fatRange ? (fatRange[0] + fatRange[1]) / 2 : last.bodyFat;
       const midMg = muscleRange ? (muscleRange[0] + muscleRange[1]) / 2 - last.muscle : 0;
       const d26 = G.addDays(today, 182);
-      const fig = (label, when, bf, mg, hl) => el("figure", { class: "bs-fig" + (hl ? " now" : "") },
-        G.bodyFigure({ bf, mg, highlight: hl }),
-        el("figcaption", {}, el("b", {}, label), el("span", {}, `${when} · 체지방 ${f1(bf)}%`), mg ? el("span", {}, `근육 +${f1(mg)}kg`) : null));
+      const fig = (label, when, bf, mg, st, hl) => el("figure", { class: "bs-fig" + (hl ? " now" : "") },
+        el("img", { src: st.img, alt: "", class: "bodyshape", loading: "lazy", decoding: "async" }),
+        el("figcaption", {}, el("b", {}, label), el("span", {}, `${st.n}단계 · ${st.bodySub}`),
+          el("span", {}, `${when} · 체지방 ${f1(bf)}%`), mg ? el("span", {}, `근육 +${f1(mg)}kg`) : null));
       figs = el("div", { class: "bs-row" },
-        fig("지금", G.md(last.date), last.bodyFat, 0, true),
-        fig("12주 뒤 예상", G.md(d12), midFat, midMg, false),
-        fig("6개월 꾸준히", G.md(d26), Math.max(12, last.bodyFat - 4.5), 3, false));
+        fig("지금", G.md(last.date), last.bodyFat, 0, at(0), true),
+        fig("12주 뒤 예상", G.md(d12), midFat, midMg, at(1), false),
+        fig("6개월 꾸준히", G.md(d26), Math.max(12, last.bodyFat - 4.5), 3, at(2), false));
     }
     return el("section", { class: "card" },
       el("h2", {}, "몸은 어떻게 바뀔까"),
       figs,
-      figs ? el("p", { class: "fine" }, "체지방률과 근육량에 따른 일반적인 남성 체형 예시예요. 숫자가 어느 정도 몸인지 감을 잡기 위한 그림이에요.") : null,
+      figs ? el("p", { class: "fine" }, "그림은 목표·로드맵의 단계별 체형 예시예요. 숫자가 어느 정도 몸인지 감을 잡기 위한 그림이에요.") : null,
       last
         ? el("div", { class: "body-grid" },
             bodyCell("체지방률", `${last.bodyFat ?? "?"}%`, fatRange ? `${f1(fatRange[0])}~${f1(fatRange[1])}%` : "?", "down"),
