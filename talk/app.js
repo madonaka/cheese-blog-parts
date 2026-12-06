@@ -8042,6 +8042,7 @@ function shuffleItems(arr) {
 // ---------- 복습함(영어부터): 단추 하나 · 말하면 바로 채점 · 아는 말 빼기 · 하루 상한 ----------
 // 무엇을 몇 개 낼지는 서버(/api/review/*)가 정한다. 화면은 고르게 하지 않는다.
 let RV = null, RV_AT = 0, RV_LOADING = false, RV_CHAIN = Promise.resolve();
+let RV_POOL_ASKED = false; // 낱말 은행 미리 채우기를 이번에 이미 부탁했나
 const RVUI = { tab: "today", open: "" };
 function rvSet(r) { RV = { ...(RV || {}), ...r }; RV_AT = Date.now(); }
 async function rvLoad(force = false) {
@@ -8151,13 +8152,18 @@ function renderReviewBox(root) {
   const empty = { today: "오늘 할 복습을 다 했어요.", hard: "헷갈리는 말이 없어요.", all: "아직 담긴 말이 없어요. 코스를 한 회차 마치면 그날 배운 말이 들어와요.", done: "아직 외운 말이 없어요." }[RVUI.tab];
   const rows = list.length ? el("div", { class: "rv-list" }, list.slice(0, 150).map(rvRow)) : el("div", { class: "empty" }, empty);
   // 새 낱말 배우기 · 틀렸던 말만 · 별표한 말만(사용자 지적 12/6: 「코스에서 몇 개 써 본 낱말만 되풀이한다. 새 낱말 공부와 틀린 말 · 별표한 말 복습을 따로」)
-  // 새 낱말: 하루 분량은 서버가 급수 · 정답률 · 밀린 복습을 보고 정함(RV.plan). 권장량을 채운 뒤에도 10개씩 더 배울 수 있음
+  // 새 낱말: 급수별 낱말 은행에서 받아 오는 말만(수업에서 배운 말 · 별표한 말은 여기 안 나옴. 그것들은 「오늘 복습」에서).
+  // 하루 분량은 서버가 급수 · 정답률 · 밀린 복습을 보고 정함(RV.plan). 권장량을 채운 뒤에도 10개씩 더 배울 수 있음
   const pl = RV.plan || { target: 20, learned: 0, left: 20, batch: 20, why: [], auto: 20 };
+  // 낱말 은행이 비어 있으면 처음 누를 때 20초쯤 기다려야 해서, 복습함을 열 때 미리 채워 둠(은행이 20개 넘으면 서버가 아무것도 안 함)
+  if (!RV_POOL_ASKED && typeof RV.pool === "number" && RV.pool < 20) { RV_POOL_ASKED = true; api("/api/vocab/refill", { method: "POST", body: "{}" }).then(() => { RV_AT = 0; }).catch(() => {}); }
   const nNew = pl.left > 0 ? pl.batch : 10;
   const newB = el("button", { type: "button", class: "secondary", style: "width:100%;margin-top:8px", onclick: async () => {
-    newB.disabled = true; newB.textContent = "새 낱말을 고르는 중…";
+    newB.disabled = true; newB.textContent = "새 낱말을 고르는 중… (길면 20초쯤 걸려요)";
     try { await api("/api/vocab/today", { method: "POST", body: JSON.stringify({ n: nNew }) }); } catch (e) { toast(e.message); }
     startReview(0, false, "new", nNew);
+    // 공부하는 동안 다음 묶음을 미리 받아 둠(은행이 넉넉하면 서버가 아무것도 안 함)
+    api("/api/vocab/refill", { method: "POST", body: "{}" }).catch(() => {});
   } }, pl.left > 0 ? `📗 새 낱말 ${nNew}개 배우기` : "📗 오늘 권장량 완료 · 10개 더 배우기");
   const setNew = async (val) => {
     try { await api("/api/vocab/settings", { method: "POST", body: JSON.stringify({ newPerDay: val }) }); RV_LOADING = false; await rvLoad(true); } catch (e) { toast(e.message); }
@@ -8175,7 +8181,7 @@ function renderReviewBox(root) {
     RV.levelsAll.map((lv) => el("button", { type: "button", class: "chip" + ((RV.levels || []).includes(lv) ? " on" : ""), onclick: async () => {
       const cur = new Set(RV.levels || []);
       if (cur.has(lv)) { if (cur.size <= 1) return toast("급수는 하나 이상 골라야 해요."); cur.delete(lv); } else cur.add(lv);
-      try { await api("/api/vocab/settings", { method: "POST", body: JSON.stringify({ levels: RV.levelsAll.filter((x) => cur.has(x)) }) }); RV_LOADING = false; await rvLoad(true); } catch (e) { toast(e.message); }
+      try { await api("/api/vocab/settings", { method: "POST", body: JSON.stringify({ levels: RV.levelsAll.filter((x) => cur.has(x)) }) }); RV_POOL_ASKED = false; RV_LOADING = false; await rvLoad(true); } catch (e) { toast(e.message); }
       renderWeak();
     } }, lv))) : null;
   const pickRow = el("div", { class: "row-btns", style: "margin-top:8px" },
