@@ -1028,6 +1028,16 @@ function openSettingsModal() {
       setPref("myRec", v ? "1" : "0"); openSettingsModal();
     } }, t))),
     el("div", { class: "level-desc" }, DUAL_MIC_OK ? "말하는 동안 내 목소리를 녹음해 원어민 발음과 비교해요." : "폰에서는 녹음과 음성 인식이 마이크를 같이 못 써서, 켜면 「잘 못 들었어요」가 자꾸 나올 수 있어요. 그래서 기본은 꺼 두었어요."),
+    el("div", { class: "h" }, "쉬었다 말해도 이어 듣기"),
+    el("div", { class: "chips" }, [["1", "켜기"], ["0", "끄기 (예전 방식)"]].map(([v, t]) => el("button", { class: "chip" + ((recContOn() ? "1" : "0") === v ? " on" : ""), onclick: () => {
+      localStorage.setItem("recCont", v); openSettingsModal();
+    } }, t)),
+      el("button", { class: "chip", onclick: async () => {
+        const d = localStorage.getItem("recDbg");
+        if (!d) return toast("아직 기록이 없어요. 마이크로 한 번 말한 뒤 눌러 주세요.");
+        try { await navigator.clipboard.writeText(d); toast("마이크 기록을 복사했어요."); } catch { prompt("아래 글을 복사해 주세요", d); }
+      } }, "마이크 기록 복사")),
+    el("div", { class: "level-desc" }, "말하다 잠깐 쉬어도 마이크를 끊지 않고 계속 들어요. 같은 말이 두 번씩 찍히면 끄고, 「마이크 기록 복사」로 기록을 보내 주세요."),
     el("div", { class: "h" }, "음성 엔진 (전체 앱 적용)"),
     el("div", { class: "chips" }, [["google", "✨ Google 원어민 (Neural2)"], ["browser", "브라우저 기본 음성"]].map(([k, t]) => el("button", { class: "chip" + (ttsEngine() === k ? " on" : ""), onclick: () => {
       setPref("ttsEngine", k);
@@ -8595,6 +8605,68 @@ const REC_MAX_MS = 5 * 60 * 1000;
 // 안드로이드 크롬은 녹음이 마이크를 잡으면 음성 인식이 소리를 못 받아 「잘 못 들었어요」만 나옴 → 폰에서는 기본으로 끔
 const DUAL_MIC_OK = !/Android|iPhone|iPad/i.test(navigator.userAgent);
 const myRecOn = () => getPref("myRec", DUAL_MIC_OK ? "1" : "0") === "1";
+
+// ── 쉬었다 말해도 이어 듣기 (120) ──
+// 전에는 말이 잠깐 멈출 때마다 인식을 끝내고 새로 켰음(continuous=false). 새로 켜지는 0.5초쯤은 아무것도 못 들어서,
+// 쉬었다가 바로 이어 말하면 첫 낱말이 사라졌음(사용자 지적 12/6: 「와카리마시타, (쉼) 오캬쿠사마니 렌라쿠시마스」가 「와카리마시타 니 렌라쿠시마스」로 찍힘).
+// 그래서 한 번 켠 채로 계속 듣고(continuous=true), 결과 목록을 한 줄로 접음. 브라우저마다 목록 꼴이 다름:
+//  - 데스크톱 크롬: 끝난 토막이 차례로 쌓이고, 맨 뒤에 지금 듣는 토막이 붙음 → 이어 붙임
+//  - 안드로이드 크롬: 지금까지 들은 말 전체를 새 항목으로 되풀이해 줌(앞 항목을 품음) → 품은 것은 갈아 끼움
+// 설정에서 끌 수 있음(localStorage recCont = "0" 이면 예전 방식)
+const recContOn = () => localStorage.getItem("recCont") !== "0";
+const IS_ANDROID = /Android/i.test(navigator.userAgent);
+const REC_SKIP = " 　、。,.!?！？・「」";
+const recBare = (x) => [...toHira(String(x || "")).toLowerCase()].filter((c) => !REC_SKIP.includes(c) && c.charCodeAt(0) > 32).join("");
+function recLcs(a, b) {
+  const A = [...a], B = [...b];
+  let prev = new Array(B.length + 1).fill(0);
+  for (let i = 1; i <= A.length; i++) {
+    const cur = [0];
+    for (let j = 1; j <= B.length; j++) cur[j] = A[i - 1] === B[j - 1] ? prev[j - 1] + 1 : Math.max(prev[j], cur[j - 1]);
+    prev = cur;
+  }
+  return prev[B.length];
+}
+// t 가 out 을 품고 있나(지금까지 들은 말 전체를 다시 준 것인가). 훨씬 짧으면 새 토막으로 봄
+function recCovers(t, out) {
+  const a = recBare(out), b = recBare(t);
+  if (!a) return true;
+  if (b.length < a.length * 0.6) return false;
+  if (b.startsWith(a)) return true;
+  return recLcs(a, b.slice(0, Math.ceil(a.length * 1.15))) >= a.length * 0.6;
+}
+// list: [{ t, final, conf }] → 한 줄
+function recFold(list, android = IS_ANDROID) {
+  let segs = [];
+  for (let i = 0; i < list.length; i++) {
+    const x = list[i];
+    // 안드로이드는 듣는 중인 말도 final 로 주되 confidence 가 0. 뒤에 다른 항목이 있으면 낡은 것
+    if (android && x.final && x.conf === 0 && i < list.length - 1) continue;
+    const t = String(x.t || "").trim();
+    if (!recBare(t)) continue;
+    // 지금까지 전체를 품으면 통째로, 바로 앞 토막만 품으면 그 토막만 갈아 끼움
+    if (recCovers(t, segs.join(" "))) segs = [t];
+    else if (segs.length > 1 && recCovers(t, segs[segs.length - 1])) segs[segs.length - 1] = t;
+    else segs.push(t);
+  }
+  return segs.join(" ");
+}
+// 기대하는 문장이 있으면, 접는 방법 셋(품은 것 갈아 끼우기 · 마지막 것만 · 다 이어 붙이기) 가운데 그 문장에 가장 가까운 것을 고름.
+// 셋 다 실제로 들은 말로만 만든 것이라 안 한 말이 생기지는 않음
+function recPick(list, pre, expect, reading, android = IS_ANDROID) {
+  const fold = recFold(list, android);
+  const real = list.filter((x) => recBare(x.t));
+  if (!expect || real.length < 2) return fold;
+  let best = fold, bs = similarity(expect, pre + fold, reading);
+  const cands = [String(real[real.length - 1].t).trim()];
+  if (real.length <= 8) cands.push(real.map((x) => String(x.t).trim()).join(" "));
+  for (const c of cands) {
+    if (c === best) continue;
+    const sc = similarity(expect, pre + c, reading);
+    if (sc > bs) { best = c; bs = sc; }
+  }
+  return best;
+}
 function startRec({ onFinal, onLive, lang = SPEECH, expect = "", expectReading = "", onError = null, onAbort = null }) {
   if (AP.playing) plPause();
   stopSpeak();
@@ -8613,6 +8685,11 @@ function startRec({ onFinal, onLive, lang = SPEECH, expect = "", expectReading =
   // 폰에서는 한 토막(「この書類に」)이 끝나면 인식을 새로 시작하고, 다음 결과는 그 토막이 끝나야 옴.
   // 그사이 말하는 중인데 틀렸다고 채점한 일이 있었음(사용자 지적 12/5). 그래서 말소리가 잡히는 동안은 끊긴 것으로 보지 않음
   let speaking = false, lastAct = Date.now();
+  const cont = recContOn(); // 한 번 켠 채로 계속 듣기
+  let chosen = [];          // cont: 끝난 토막마다 고른 인식 후보
+  // 폰에서 어떻게 들리는지 내가 볼 수 없어서 남기는 기록(설정 「마이크 기록 복사」). 마지막으로 켠 한 번 것만 폰 안에 둠
+  const dbg = [];
+  const note = (k, v) => { if (dbg.length < 120) dbg.push([Date.now() - t0, k, v ?? ""]); };
   const bare = (x) => [...String(x || "")].filter((c) => !" 　、。,.!?！？".includes(c)).length;
 
   // 병렬 오디오 녹음(내 발음 다시 듣기용)
@@ -8653,7 +8730,8 @@ function startRec({ onFinal, onLive, lang = SPEECH, expect = "", expectReading =
     // 말이 끊긴 것으로 보려면 앞으로 몇 밀리초를 더 기다려야 하는지(0 이하면 끊긴 것).
     // 말하는 중이면 계속 기다리고, 들은 말이 기대하는 문장의 70%에 못 미치면(아직 문장 가운데) 1.6배 더 기다림
     quietLeft(ms) {
-      if (speaking) return 500;
+      // cont 에서는 말이 시작됐다는 신호만 오고 끝났다는 신호는 마이크를 끌 때에야 옴. 그래서 결과가 1.5초 넘게 안 오면 말하는 중이 아닌 것으로 봄
+      if (speaking && (!cont || Date.now() - lastAct < 1500)) return 500;
       const need = expect && bare(text()) < bare(expect) * 0.7 ? ms * 1.6 : ms;
       return need - (Date.now() - lastAct);
     },
@@ -8662,6 +8740,7 @@ function startRec({ onFinal, onLive, lang = SPEECH, expect = "", expectReading =
       resetting = true;
       acc = "";
       part = "";
+      chosen = [];
       expect = nextExpect;
       expectReading = nextReading;
       fails = 0;
@@ -8680,6 +8759,7 @@ function startRec({ onFinal, onLive, lang = SPEECH, expect = "", expectReading =
       stopStream();
       resolveAudio?.(null);
     }
+    try { localStorage.setItem("recDbg", JSON.stringify({ at: new Date().toISOString(), ua: navigator.userAgent, cont, lang, expect, final: text(), cancelled, ev: dbg })); } catch {}
     if (cancelled) { try { onAbort?.(); } catch {} return; }
     const finalText = text();
     Promise.race([audioDone, new Promise((res) => setTimeout(() => res(null), 350))])
@@ -8690,11 +8770,39 @@ function startRec({ onFinal, onLive, lang = SPEECH, expect = "", expectReading =
     r = new SR();
     r.lang = lang;
     r.interimResults = true;
-    r.continuous = false; // 안드로이드 크롬은 continuous 에서 앞 결과를 겹쳐 돌려줘 말이 되풀이됨. 토막마다 끝내고 다시 듣는다.
+    // 안드로이드 크롬은 continuous 에서 앞 결과를 겹쳐 돌려줌. 그대로 붙이면 말이 되풀이되므로 recFold 로 접음(120). 끄면 예전처럼 토막마다 끝내고 다시 들음
+    r.continuous = cont;
     r.maxAlternatives = expect ? 5 : 1;
+    chosen = [];
+    note("start", isRetry ? "retry" : "");
     r.onresult = (e) => {
       if (resetting) return;
       const last = e.results[e.results.length - 1];
+      if (cont) {
+        const n = e.results.length, pre = acc ? acc + " " : "", list = [];
+        for (let i = 0; i < n; i++) {
+          const res = e.results[i];
+          let t = res[0].transcript;
+          if (i === n - 1) {
+            if (expect && res.length > 1) {
+              let best = -1;
+              for (let k = 0; k < res.length; k++) {
+                const sc = similarity(expect, pre + recFold([...list, { t: res[k].transcript, final: res.isFinal, conf: res[k].confidence }]), expectReading);
+                if (sc > best) { best = sc; t = res[k].transcript; }
+              }
+            }
+            if (res.isFinal) chosen[i] = t;
+          } else if (chosen[i] != null) t = chosen[i];
+          list.push({ t, final: res.isFinal, conf: res[0].confidence });
+        }
+        part = recPick(list, pre, expect, expectReading);
+        note("res", list.map((x) => (x.final ? "F" : "i") + Math.round((x.conf || 0) * 10) + ":" + String(x.t).slice(0, 16)).slice(-6).join(" | ") + " #" + n);
+        fails = 0;
+        lastAct = Date.now();
+        onLive(text());
+        return;
+      }
+      note("res", (last.isFinal ? "F" : "i") + Math.round((last[0].confidence || 0) * 10) + ":" + String(last[0].transcript).slice(0, 16) + " #" + e.results.length);
       part = last[0].transcript;
       // 기대하는 답(힌트 문장)이 있으면 인식 후보 가운데 발음이 가장 가까운 것을 고른다(가타카나·한자 표기 차이 보정)
       if (expect && last.length > 1) {
@@ -8705,9 +8813,11 @@ function startRec({ onFinal, onLive, lang = SPEECH, expect = "", expectReading =
       lastAct = Date.now();
       onLive(text());
     };
-    r.onspeechstart = () => { speaking = true; lastAct = Date.now(); };
-    r.onspeechend = () => { speaking = false; lastAct = Date.now(); };
+    r.onspeechstart = () => { speaking = true; lastAct = Date.now(); note("speechstart"); };
+    r.onspeechend = () => { speaking = false; lastAct = Date.now(); note("speechend"); };
+    r.onaudiostart = () => note("audiostart");
     r.onerror = (e) => {
+      note("err", e.error);
       if (e.error === "no-speech" || e.error === "aborted" || e.error === "network") return; // 다시 듣기로 넘어감
       cancelled = stopped = true;
       finish();
@@ -8716,6 +8826,8 @@ function startRec({ onFinal, onLive, lang = SPEECH, expect = "", expectReading =
     };
     r.onend = () => {
       speaking = false;
+      note("end");
+      chosen = [];
       if (resetting) {
         resetting = false;
         acc = "";
