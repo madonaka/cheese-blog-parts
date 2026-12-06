@@ -7368,6 +7368,8 @@ function renderWriteQ(root) {
     inp.classList.add(j.ok ? "ok" : "no");
     if (j.ok) { WR.right++; passFx(); } else WR.wrong.push(it);
     wrMissSet(it, !j.ok);
+    // 복습함과 복습 간격을 같이 씀: 맞힌 말은 다음 차례까지 쓰기에도 복습함에도 안 나옴(114~117 뒤의 118)
+    api("/api/write/answer", { method: "POST", body: JSON.stringify({ text: word ? it.w : it.ja, ok: j.ok }) }).then(() => { RV_AT = 0; }).catch(() => {});
     // 틀리면 정답을 보고 그 자리에서 한 번 따라 써야 넘어감(보고만 지나가면 안 남음)
     fix = !j.ok;
     if (fix) { inp.value = ""; inp.classList.remove("no"); inp.placeholder = "정답을 보고 그대로 따라 써 보세요"; }
@@ -7987,10 +7989,11 @@ function rvPlan(queue) {
     return { ...x, useEx, mode, type };
   });
 }
-async function startReview(more = 0, silent = false) {
-  VS = { phase: "loading", msg: "오늘 복습을 준비하는 중" }; renderWeak();
+// kind: "" 오늘 복습 · "new" 새 낱말 배우기 · "hard" 틀렸던 말만 · "saved" 별표한 말만
+async function startReview(more = 0, silent = false, kind = "", n = 0) {
+  VS = { phase: "loading", msg: kind === "new" ? "새 낱말을 준비하는 중" : "복습을 준비하는 중" }; renderWeak();
   try {
-    const r = await api("/api/review/today", { method: "POST", body: JSON.stringify({ more }) });
+    const r = await api("/api/review/today", { method: "POST", body: JSON.stringify({ more, kind, n }) });
     if (VS.phase !== "loading") return; // 기다리다 뒤로 나감
     rvSet(r);
     // 조용히 복습: 끝낸 회차의 문형(문법) 문제도 뒤에 몇 개 붙임(최근 회차 것부터 4개까지)
@@ -8001,7 +8004,7 @@ async function startReview(more = 0, silent = false) {
       gram = (g?.items || []).slice(0, 12);
       gram = shuffleItems(gram).slice(0, 4).map((x) => ({ ...x, gram: true, type: "gram", w: x.choices[x.answer], m: x.formula }));
     }
-    if (!r.queue.length && !gram.length) { VS = { phase: "hub" }; toast("오늘 복습할 것이 없어요!"); return renderWeak(); }
+    if (!r.queue.length && !gram.length) { VS = { phase: "hub" }; toast(kind === "new" ? "새로 배울 낱말이 없어요." : kind ? "해당하는 말이 없어요." : "오늘 복습할 것이 없어요!"); return renderWeak(); }
     VS = { phase: "rv", queue: [...rvPlan(r.queue), ...gram], i: 0, out: {}, sent: {}, passed: 0, n: 0, retry: false, silent };
   } catch (e) { toast(e.message); VS = { phase: "hub" }; }
   renderWeak();
@@ -8054,20 +8057,43 @@ function renderReviewBox(root) {
   const list = groups[RVUI.tab];
   const empty = { today: "오늘 할 복습을 다 했어요.", hard: "헷갈리는 말이 없어요.", all: "아직 담긴 말이 없어요. 코스를 한 회차 마치면 그날 배운 말이 들어와요.", done: "아직 외운 말이 없어요." }[RVUI.tab];
   const rows = list.length ? el("div", { class: "rv-list" }, list.slice(0, 150).map(rvRow)) : el("div", { class: "empty" }, empty);
-  const moreB = LANG === "ja" ? el("button", { type: "button", class: "spkc-foot-link", onclick: async () => {
-    moreB.disabled = true; moreB.textContent = "새 낱말을 고르는 중…";
-    try {
-      const r = await api("/api/vocab/today", { method: "POST", body: "{}" });
-      toast(r.fresh?.length ? `새 낱말 ${r.fresh.length}개를 넣었어요` : "오늘 받을 새 낱말은 다 받았어요");
-      RV_LOADING = false; await rvLoad(true);
-    } catch (e) { toast(e.message); }
+  // 새 낱말 배우기 · 틀렸던 말만 · 별표한 말만(사용자 지적 12/6: 「코스에서 몇 개 써 본 낱말만 되풀이한다. 새 낱말 공부와 틀린 말 · 별표한 말 복습을 따로」)
+  // 새 낱말: 하루 분량은 서버가 급수 · 정답률 · 밀린 복습을 보고 정함(RV.plan). 권장량을 채운 뒤에도 10개씩 더 배울 수 있음
+  const pl = RV.plan || { target: 20, learned: 0, left: 20, batch: 20, why: [], auto: 20 };
+  const nNew = pl.left > 0 ? pl.batch : 10;
+  const newB = el("button", { type: "button", class: "secondary", style: "width:100%;margin-top:8px", onclick: async () => {
+    newB.disabled = true; newB.textContent = "새 낱말을 고르는 중…";
+    try { await api("/api/vocab/today", { method: "POST", body: JSON.stringify({ n: nNew }) }); } catch (e) { toast(e.message); }
+    startReview(0, false, "new", nNew);
+  } }, pl.left > 0 ? `📗 새 낱말 ${nNew}개 배우기` : "📗 오늘 권장량 완료 · 10개 더 배우기");
+  const setNew = async (val) => {
+    try { await api("/api/vocab/settings", { method: "POST", body: JSON.stringify({ newPerDay: val }) }); RV_LOADING = false; await rvLoad(true); } catch (e) { toast(e.message); }
     renderWeak();
-  } }, "급수별 새 낱말 받기") : null;
+  };
+  const mini = (label, fn) => el("button", { type: "button", class: "chip", style: "padding:2px 9px;font-size:12px", onclick: fn }, label);
+  const planRow = el("div", { style: "margin:6px 2px 0;font-size:12.5px;color:var(--muted);text-align:center;line-height:1.55" },
+    el("div", {}, el("b", { style: "color:var(--ink,inherit)" }, `오늘 권장 ${pl.target}개`), ` · 배운 것 ${pl.learned}개`, pl.manual ? " · 직접 정함" : ""),
+    pl.manual ? el("div", {}, `기록으로 계산한 권장은 ${pl.auto}개`) : el("div", {}, (pl.why || []).join(" · ")),
+    el("div", { class: "chips", style: "justify-content:center;margin:5px 0 0" },
+      mini("−5", () => setNew(Math.max(5, pl.target - 5))), mini("+5", () => setNew(pl.target + 5)),
+      pl.manual ? mini("권장으로 되돌리기", () => setNew("auto")) : null));
+  const lvRow = (RV.levelsAll || []).length ? el("div", { class: "chips", style: "margin:6px 0 2px;justify-content:center" },
+    el("span", { style: "font-size:12px;color:var(--muted);align-self:center" }, "새 낱말 급수"),
+    RV.levelsAll.map((lv) => el("button", { type: "button", class: "chip" + ((RV.levels || []).includes(lv) ? " on" : ""), onclick: async () => {
+      const cur = new Set(RV.levels || []);
+      if (cur.has(lv)) { if (cur.size <= 1) return toast("급수는 하나 이상 골라야 해요."); cur.delete(lv); } else cur.add(lv);
+      try { await api("/api/vocab/settings", { method: "POST", body: JSON.stringify({ levels: RV.levelsAll.filter((x) => cur.has(x)) }) }); RV_LOADING = false; await rvLoad(true); } catch (e) { toast(e.message); }
+      renderWeak();
+    } }, lv))) : null;
+  const pickRow = el("div", { class: "row-btns", style: "margin-top:8px" },
+    el("button", { type: "button", class: "secondary", style: "flex:1;margin-top:0", disabled: !c.hard, onclick: () => startReview(0, false, "hard") }, `틀렸던 말만 ${c.hard || 0}`),
+    el("button", { type: "button", class: "secondary", style: "flex:1;margin-top:0", disabled: !c.saved, onclick: () => startReview(0, false, "saved") }, `⭐ 별표한 말만 ${c.saved || 0}`));
+  const moreB = null;
   const foot = el("div", { class: "rv-foot" },
     moreB,
     !RV.needTriage && c.unseen >= 5 ? el("button", { type: "button", class: "spkc-foot-link", onclick: () => { VS = { phase: "triage", pick: {} }; renderWeak(); } }, "아는 말 한꺼번에 빼기") : null,
     RV.weakCount ? el("button", { type: "button", class: "spkc-foot-link", onclick: () => { VS = { phase: "weaklist" }; renderWeak(); } }, `틀린 문장 노트 ${RV.weakCount}`) : null);
-  put(root, hero, startB, silentB, triageB, seg, rows, foot);
+  put(root, hero, startB, newB, planRow, lvRow, pickRow, silentB, triageB, seg, rows, foot);
 }
 
 function rvRow(x) {
