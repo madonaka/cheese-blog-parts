@@ -2015,8 +2015,10 @@ function videoEl(v) {
   let script = null;
   if (v.script?.length) {
     const names = [...new Set(v.script.map((l) => l.speaker))];
-    const scriptLines = v.script.map((l) => ({ speaker: l.speaker, gender: names.indexOf(l.speaker) % 2 ? "m" : "f", text: l.ja }));
-    const cacheId = "vscript-" + ttsHash(scriptLines.map((l) => `${l.speaker}:${l.text}`).join("|"));
+    // 성별은 대본에 적힌 것을 씀(118 뒤로 만든 대본). 전에 만든 대본은 성별이 없어 나온 차례로 번갈아 줌
+    const gOf = {}; v.script.forEach((l) => { if (!gOf[l.speaker] && (l.gender === "m" || l.gender === "f")) gOf[l.speaker] = l.gender; });
+    const scriptLines = v.script.map((l) => ({ speaker: l.speaker, gender: gOf[l.speaker] || (names.indexOf(l.speaker) % 2 ? "m" : "f"), text: l.ja }));
+    const cacheId = "vscript2-" + ttsHash(scriptLines.map((l) => `${l.speaker}/${l.gender}:${l.text}`).join("|"));
     const rows = v.script.map((l) => el("div", { class: "sc-line" }, el("span", { class: "sc-who" }, l.speaker), el("span", { class: "sc-ja hidden", lang: LANG, onclick: (e) => e.target.classList.remove("hidden") }, l.ja)));
     let playing = false;
     const playBtn = el("button", { class: "tool" }, "▶ 대본 전체 듣기");
@@ -6832,6 +6834,9 @@ function playLines(lines, from = 0, onLine) {
   if (AP.playing) plPause();
   const vm = voiceFor("m"), vf = voiceFor("f");
   const same = vm === vf;
+  // 같은 성별이 둘 이상이면 사람마다 높낮이를 달리 줌(브라우저 음성은 성별마다 하나뿐이라)
+  const seenG = { f: 0, m: 0 }, spkPitch = {};
+  for (const l of lines) { const g = l.gender === "m" ? "m" : "f"; if (!(l.speaker in spkPitch)) spkPitch[l.speaker] = [1, g === "m" ? 0.8 : 1.25, g === "m" ? 1.2 : 0.82][seenG[g]++ % 3]; }
   noiseOn();
   const lv = M.LEVELS[pick.level - 1];
   let i = from;
@@ -6843,7 +6848,7 @@ function playLines(lines, from = 0, onLine) {
     const v = l.gender === "m" ? vm : vf; if (v) u.voice = v;
     u.lang = SPEECH;
     u.rate = Math.max(0.5, Math.min(2.6, (lv.rate + Number(localStorage.getItem("rateAdj") || 0)) * speedMul() * envOf().rate));
-    u.pitch = envOf().pitch * (same ? (l.gender === "m" ? 0.78 : 1.22) : 1);
+    u.pitch = Math.max(0.3, Math.min(2, envOf().pitch * (same ? (l.gender === "m" ? 0.78 : 1.22) : 1) * (spkPitch[l.speaker] || 1)));
     const k = i;
     u.onstart = () => onLine?.(k);
     u.onend = () => { if (gen !== LS.gen) return; i++; setTimeout(next, 250); };
