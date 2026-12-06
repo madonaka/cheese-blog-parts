@@ -1616,6 +1616,14 @@ function judgeRepaired(target, said, reading, base) {
   }
   return null;
 }
+function okuriGap(arr, a, b) {
+  const kj = (c) => /[一-鿿㐀-䶿々]/.test(c);
+  const n = b - a;
+  if (n < 1 || n > 2 || a < 1 || !kj(arr[a - 1])) return false;
+  for (let k = a; k < b; k++) if (!(arr[k] >= "ぁ" && arr[k] <= "ん")) return false;
+  if (n === 1 && (JA_PARTICLES.has(arr[a]) || "はへやか".includes(arr[a]))) return false;
+  return (b < arr.length && kj(arr[b])) || arr.slice(Math.max(0, a - 4), a).filter(kj).length >= 2;
+}
 function judgeSpeechRaw(target, said, reading = "", base = 75) {
   said = String(said || "");
   if (!said.trim()) return { ok: false, pct: 0, why: "" };
@@ -1682,6 +1690,12 @@ function judgeSpeechRaw(target, said, reading = "", base = 75) {
         // 모범도 한자, 인식도 한자인데 글자가 다른 자리(回線 ↔ 海鮮, 機械 ↔ 機会 의 械 ↔ 会): 같은 소리로 읽히면 같은 말(121).
         // 읽는 법을 아는 문장은 위의 읽기 견주기(applyReadings)가 낱말째로 더 엄하게 따지므로, 읽는 법을 모르는 문장에서만 씀
         else if (ti === tries.length - 1 && !map.length && tg.length && hg.length && tg.every(isKanji) && hg.every(isKanji) && kanjiSameSound(tg.join(""), hg.join(""))) {
+          for (let k = i0; k < i; k++) hitT[k] = true;
+          for (let k = j0; k < j; k++) hitH[k] = true;
+        }
+        // 보내는 가나만 다른 자리(見積もり ↔ 見積, 打ち合わせ ↔ 打合せ, 売り上げ ↔ 売上): 소리는 같고 적는 법만 다름(123).
+        // 한자 바로 뒤의 히라가나 한두 자가 한쪽에만 있고, 한자 둘 이상이 이어진 낱말 안일 때만. 조사 한 글자가 빠진 것(部長が話す ↔ 部長話す)은 봐주지 않음
+        else if (ti === tries.length - 1 && ((tg.length && !hg.length && okuriGap(t, i0, i)) || (hg.length && !tg.length && okuriGap(h, j0, j)))) {
           for (let k = i0; k < i; k++) hitT[k] = true;
           for (let k = j0; k < j; k++) hitH[k] = true;
         }
