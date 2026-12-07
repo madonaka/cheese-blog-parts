@@ -8381,14 +8381,15 @@ function reviewRun(root) {
   if (VS.i >= q.length) { VS.phase = "rvDone"; return reviewDone(root); }
   const idx = VS.i, x = q[idx];
   const leave = () => { clearVocabAutoTimer(); clearTimeout(VS._late); stopSpeak(); stopMyAudio(); if (rec) { try { rec.abort(); } catch {} } rvCommit(x); };
-  const go = (n) => { leave(); VS.i = Math.max(0, n); VS.retry = false; renderWeak(); };
+  const go = (n, peek = false) => { leave(); VS.i = Math.max(0, n); VS.retry = false; VS.peek = !!peek; renderWeak(); };
   const head = el("div", { class: "rv-head" },
     el("button", { type: "button", class: "vt-back", onclick: () => { leave(); rvLeave(); VS = { phase: "hub" }; renderWeak(); } }, "‹ 나가기"),
-    el("button", { type: "button", class: "rv-prev", disabled: idx === 0, title: "이전 단어로 돌아가 다시 보기", onclick: (ev) => { ev.stopPropagation(); go(idx - 1); } }, "‹ 이전"),
+    el("button", { type: "button", class: "rv-prev", disabled: idx === 0, title: "이전 단어의 정답과 해설 보기", onclick: (ev) => { ev.stopPropagation(); go(idx - 1, true); } }, "‹ 이전"),
     el("b", {}, `${idx + 1} / ${q.length}`),
     el("div", { class: "vt-bar" }, el("i", { style: `width:${Math.max(4, Math.round((idx / q.length) * 100))}%` })),
     el("button", { type: "button", class: "rv-known", title: "복습에서 빼요", onclick: () => { delete VS.out[x.id]; VS.queue = VS.queue.filter((y, k) => k <= idx || y.id !== x.id); rvKnown([x.id], true, () => go(idx + 1)); } }, "이미 아는 말"));
 
+  if (VS.peek) return rvPeekCard(root, head, x, idx, go);
   if (VS.silent && x.stage === "read") return rvIntroCard(root, head, x, idx, go);
   if (VS.silent && x.stage === "final") return rvTypeCard(root, head, x, idx, go);
   if (VS.silent) return rvSilentCard(root, head, x, idx, go);
@@ -8422,7 +8423,7 @@ function reviewRun(root) {
     autoMic: !!VS.retry,
     quietStop: 2600,
     canPrev: idx > 0,
-    onPrev: () => go(idx - 1),
+    onPrev: () => go(idx - 1, true),
     onSkip: () => go(idx + 1),
     // 문장을 다 말하면 바로, 그 말만 말했으면 잠깐(1.3초) 기다렸다가 스스로 멈추고 채점
     passCheck: (t) => {
@@ -8445,6 +8446,45 @@ function reviewRun(root) {
   });
   micCard.classList.add("spkc-fixed");
   put(root, head, chip, micCard);
+}
+
+// 이전 단어로 돌아갔을 때: 문제를 다시 숨기지 않고 정답·뜻·예문·해설을 바로 펼쳐서 차분히 다시 확인(원하면 다시 풀기·내일 다시 보기 가능)
+function rvPeekCard(root, head, x, idx, go) {
+  const last = idx + 1 >= (VS.queue || []).length;
+  const st = VS.out?.[x.id];
+  const stTag = st ? (st.ok ? " · ✓ 통과" : " · 🔁 내일 다시") : "";
+  const retryB = el("button", { type: "button", class: "secondary", style: "flex:1;margin-top:0", onclick: () => { stopSpeak(); VS.peek = false; VS.retry = false; renderWeak(); } }, "🔁 다시 풀어보기");
+  const nextB = el("button", { type: "button", class: "primary", style: "flex:1;margin-top:0", onclick: () => go(idx + 1, false) }, last ? "끝내기 ▶" : "다음 ▶");
+  const actions = el("div", { class: "row-btns", style: "margin-top:12px" }, retryB, nextB);
+  if (x.gram) {
+    const answer = x.choices[x.answer];
+    const full = x.kind === "blank" ? x.q.replace(/_{2,}/, answer) : answer;
+    const wrongChoice = x.kind === "fix" ? x.choices.find((c) => c !== answer) : "";
+    const card = el("div", { class: "card spk-card rv-peek" },
+      el("span", { class: "spkc-badge st-open" }, `👀 이전 문형 확인 · ${x.n}회차${stTag}`),
+      el("div", { class: "note", style: "text-align:center;margin-top:6px" }, `${x.formula}${x.formula_ko ? " · " + x.formula_ko : ""}`),
+      el("div", { class: "rv-peek-w", lang: LANG }, full),
+      wrongChoice ? el("div", { class: "rv-peek-wrong", lang: LANG }, `✕ ${wrongChoice}`) : null,
+      x.why_ko ? el("div", { class: "rv-peek-box" }, el("b", {}, "해설"), el("div", {}, x.why_ko)) : null,
+      actions);
+    put(root, head, card);
+    return;
+  }
+  const spW = el("button", { type: "button", class: "tool", onclick: () => speak(x.w, { btn: spW }) }, "🔊 듣기");
+  const spEx = x.ex ? el("button", { type: "button", class: "tool", onclick: () => speak(x.ex, { btn: spEx }) }, "🔊 예문") : null;
+  const luckyB = rvRecords(x) && st?.ok
+    ? el("button", { type: "button", class: "spkc-foot-link", style: "margin-top:8px", onclick: () => { rvMarkWrong(x); toast("내일 다시 나오도록 표시했어요"); renderWeak(); } }, "우연히 맞혔어요 · 내일 다시 보기")
+    : null;
+  const card = el("div", { class: "card spk-card rv-peek" },
+    el("span", { class: "spkc-badge st-open" }, `👀 이전 단어 확인${stTag}`),
+    el("div", { class: "rv-peek-w", lang: LANG }, x.w),
+    x.r && x.r !== x.w ? el("div", { class: "rv-intro-r", lang: LANG === "ja" ? "ja" : "ko" }, x.r) : null,
+    x.m ? el("div", { class: "rv-intro-m" }, x.m) : null,
+    x.ex ? el("div", { class: "rv-peek-box" }, el("b", { lang: LANG }, x.ex), x.exKo ? el("div", {}, x.exKo) : null) : null,
+    el("div", { class: "model-tools", style: "justify-content:center;margin-top:10px" }, spW, spEx, starBtn({ text: x.w, reading: x.r || "", meaning_ko: x.m || "", kind: x.kind || "word", ex_ja: x.ex || "", ex_ko: x.exKo || "" })),
+    luckyB,
+    actions);
+  put(root, head, card);
 }
 
 function rvResult(root, head, x, r) {
@@ -8483,7 +8523,7 @@ function rvResult(root, head, x, r) {
     onTouch: clearVocabAutoTimer,
     nextTitle: last ? "끝내기" : "다음",
     nav: el("div", { class: "vt-card-nav" },
-      el("button", { type: "button", disabled: r.idx === 0, onclick: () => r.go(r.idx - 1) }, "‹ 이전"),
+      el("button", { type: "button", disabled: r.idx === 0, onclick: () => r.go(r.idx - 1, true) }, "‹ 이전"),
       el("button", { type: "button", onclick: () => r.go(r.idx + 1) }, last ? "끝내기 ›" : "다음 ›")),
   });
   card.classList.add("spkc-fixed");
@@ -8731,7 +8771,7 @@ function reviewDone(root) {
           })))
       : null,
     el("button", { class: "primary", style: "margin-top:10px", onclick: () => { VS = { phase: "hub" }; renderWeak(); } }, "복습함으로"),
-    q.length ? el("button", { type: "button", class: "secondary", style: "width:100%;margin-top:8px", onclick: () => { VS.phase = "rv"; VS.i = q.length - 1; VS.retry = false; renderWeak(); } }, "‹ 마지막 단어 다시 보기") : null,
+    q.length ? el("button", { type: "button", class: "secondary", style: "width:100%;margin-top:8px", onclick: () => { VS.phase = "rv"; VS.i = q.length - 1; VS.retry = false; VS.peek = true; renderWeak(); } }, "‹ 마지막 단어 다시 보기") : null,
     VS.kind === "bank" ? el("button", { class: "secondary", style: "width:100%;margin-top:8px", onclick: () => startReview(0, VS.silent, "bank") }, "🔁 추가한 새 낱말 한 번 더 복습")
       : (RV?.counts?.dueLeft || 0) > 0 ? el("button", { class: "secondary", style: "width:100%;margin-top:8px", onclick: () => startReview(0) }, `이어서 복습하기 · ${RV.counts.dueLeft}개 남음`)
       : (RV?.counts?.waiting || 0) > 0 ? el("button", { class: "secondary", style: "width:100%;margin-top:8px", onclick: () => startReview(10) }, "10개 더 하기") : null);
