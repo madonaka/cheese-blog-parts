@@ -795,7 +795,7 @@ function speak(text, { slow = false, rate = 0, noNoise = false, btn = null, voic
 // ---------- 상대 말 재생기: 문장 단위로 읽어서 멈춤·이어 듣기·한 문장 다시·처음부터·속도 ----------
 // Google Neural2 MP3(기본, 다음 문장 미리받기 + 영구 캐시) 또는 브라우저 speechSynthesis 로 문장 단위 재생
 const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2, 2.25];
-const AP = { text: "", sents: [], i: 0, playing: false, gen: 0, views: new Set() };
+const AP = { text: "", sents: [], i: 0, playing: false, single: false, gen: 0, views: new Set() };
 function speedMul() { return Number(getPref("aiSpeed", "1")) || 1; }
 const EN_TITLE_ABBR = /\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|No|Fig|vs|e\.g|i\.e)\.$/i;
 function splitSents(text) {
@@ -828,11 +828,12 @@ function splitSents(text) {
 }
 function plLoad(text) { if (AP.text === text) return; plStop(); AP.text = text; AP.sents = splitSents(text); AP.i = 0; }
 function plStop() { AP.playing = false; AP.gen++; stopSpeak(); setLessonCoachMood("listen", ""); plNotify(); }
-function plPlay(from) {
+function plPlay(from, { single = false } = {}) {
   if (from != null) AP.i = from;
   if (AP.i >= AP.sents.length) AP.i = 0;
   if (LA.el && !LA.el.paused) audioStop();
   stopSpeak();
+  AP.single = !!single;
   AP.playing = true; AP.gen++;
   setLessonCoachMood("ask", "speaking");
   const gen = AP.gen;
@@ -846,7 +847,7 @@ function plPlay(from) {
     u.rate = Math.max(0.5, Math.min(2.6, (lv.rate + Number(localStorage.getItem("rateAdj") || 0)) * speedMul() * envOf().rate));
     u.pitch = envOf().pitch;
     noiseOn();
-    u.onend = () => { if (gen !== AP.gen) return; AP.i++; if (AP.i >= AP.sents.length) noiseOff(); next(); };
+    u.onend = () => { if (gen !== AP.gen) return; if (AP.single) { AP.playing = false; noiseOff(); setLessonCoachMood("listen", ""); plNotify(); return; } AP.i++; if (AP.i >= AP.sents.length) noiseOff(); next(); };
     u.onerror = () => { noiseOff(); if (gen !== AP.gen) return; AP.playing = false; setLessonCoachMood("listen", ""); plNotify(); };
     speechSynthesis.speak(u);
   };
@@ -865,7 +866,7 @@ function plPlay(from) {
         rate: gttsRate(false),
         slow: false,
         gen: gGen,
-        onEnd: () => { if (gen !== AP.gen) return; AP.i++; if (AP.i >= AP.sents.length) noiseOff(); next(); },
+        onEnd: () => { if (gen !== AP.gen) return; if (AP.single) { AP.playing = false; noiseOff(); setLessonCoachMood("listen", ""); plNotify(); return; } AP.i++; if (AP.i >= AP.sents.length) noiseOff(); next(); },
         onErr: () => { if (gen !== AP.gen || !AP.playing) return; playSentBrowser(sent); },
       });
     }).catch(() => {
@@ -882,21 +883,37 @@ function playReply(text) { plLoad(text); AP.text = text; plPlay(0); }
 // 말풍선마다 붙는 조작 줄
 function playerTools(text) {
   const mine = () => AP.text === text;
+  const sents = splitSents(text);
+  const multi = sents.length > 1;
+  const curIdx = () => (!mine() ? 0 : AP.i >= AP.sents.length ? Math.max(0, AP.sents.length - 1) : Math.max(0, AP.i));
   const playB = el("button", { class: "tool" });
   const restartB = el("button", { class: "tool", title: "처음부터" }, "⏮");
-  const againB = el("button", { class: "tool", title: "방금 문장 다시" }, "↺ 한 문장");
+  const prevB = multi ? el("button", { class: "tool pl-step", title: "이전 문장만 듣기" }, "‹") : null;
+  const againB = el("button", { class: "tool", title: "현재 문장만 다시 듣기" }, "↺ 한 문장");
+  const nextB = multi ? el("button", { class: "tool pl-step", title: "다음 문장만 듣기" }, "›") : null;
   const speedB = el("button", { class: "tool", title: "속도" });
   const pos = el("span", { class: "pl-pos" });
   const draw = () => {
+    if (playB._mounted && !playB.isConnected) { AP.views.delete(draw); return; }
     const on = mine() && AP.playing;
     playB.textContent = on ? "⏸ 멈춤" : mine() && AP.i > 0 && AP.i < AP.sents.length ? "▶ 이어" : "▶ 듣기";
     playB.classList.toggle("speaking", on);
     speedB.textContent = `${speedMul()}×`;
-    pos.textContent = mine() && AP.sents.length > 1 ? `${Math.min(AP.i + 1, AP.sents.length)}/${AP.sents.length}` : "";
+    if (multi) {
+      const idx = curIdx();
+      const len = mine() ? AP.sents.length : sents.length;
+      pos.textContent = `${Math.min(idx + 1, len)}/${len}`;
+      prevB.disabled = idx <= 0;
+      nextB.disabled = idx >= len - 1;
+    } else {
+      pos.textContent = "";
+    }
   };
   playB.onclick = () => { if (mine() && AP.playing) plPause(); else { plLoad(text); plPlay(); } };
   restartB.onclick = () => { plLoad(text); plPlay(0); };
-  againB.onclick = () => { plLoad(text); const i = AP.playing || AP.i >= AP.sents.length ? Math.max(0, AP.i - (AP.playing ? 0 : 1)) : AP.i; plPlay(Math.min(i, AP.sents.length - 1)); };
+  againB.onclick = () => { plLoad(text); plPlay(curIdx(), { single: true }); };
+  if (prevB) prevB.onclick = () => { plLoad(text); plPlay(Math.max(0, curIdx() - 1), { single: true }); };
+  if (nextB) nextB.onclick = () => { plLoad(text); plPlay(Math.min(AP.sents.length - 1, curIdx() + 1), { single: true }); };
   speedB.onclick = () => {
     const k = SPEEDS.indexOf(speedMul());
     setPref("aiSpeed", SPEEDS[(k + 1) % SPEEDS.length]);
@@ -912,7 +929,8 @@ function playerTools(text) {
   };
   AP.views.add(draw);
   draw();
-  return [playB, restartB, againB, speedB, pos];
+  setTimeout(() => { playB._mounted = true; }, 0);
+  return [playB, restartB, prevB, againB, nextB, speedB, pos].filter(Boolean);
 }
 
 // ---------- 타일 그림(이모지) ----------
@@ -2151,11 +2169,44 @@ function aiEl(t, latest = false) {
   const wrap = el("div");
   const text = el("div", { class: "ja-text" + (showSub ? "" : " hidden"), lang: LANG });
   const hard = el("div", { class: "hard", hidden: !showSub });
+  const rawReply = t.reply_ja || "";
+  const sentEls = [];
   function fill() {
-    text.replaceChildren(...markHard(t.reply_ja || "", t.hard_words || []));
+    sentEls.length = 0;
+    const sents = splitSents(rawReply);
+    if (sents.length > 1) {
+      const nodes = [];
+      sents.forEach((sent, idx) => {
+        if (idx > 0 && LANG === "en") nodes.push(" ");
+        const sp = el("span", { class: "ai-sent", title: "누르면 이 문장만 다시 듣기" }, ...markHard(sent, t.hard_words || []));
+        sp.addEventListener("click", (e) => {
+          if (text.classList.contains("hidden")) return;
+          if (getSelection() && !getSelection().isCollapsed) return;
+          e.stopPropagation();
+          plLoad(rawReply);
+          plPlay(idx, { single: true });
+        });
+        sentEls.push(sp);
+        nodes.push(sp);
+      });
+      text.replaceChildren(...nodes);
+    } else {
+      text.replaceChildren(...markHard(rawReply, t.hard_words || []));
+    }
     hard.replaceChildren(...(t.hard_words || []).map(hardEl));
   }
   fill();
+  if (sentEls.length > 1) {
+    let mounted = false;
+    const syncSent = () => {
+      if (mounted && !text.isConnected) { AP.views.delete(syncSent); return; }
+      const active = AP.text === rawReply && AP.playing ? AP.i : -1;
+      sentEls.forEach((sp, idx) => sp.classList.toggle("now", idx === active));
+    };
+    AP.views.add(syncSent);
+    syncSent();
+    setTimeout(() => { mounted = true; }, 0);
+  }
   const ptools = playerTools(t.reply_ja || "");
   const koLine = t.reply_ko ? el("div", { class: "reply-ko", hidden: true }, t.reply_ko) : null;
   const koBtn = t.reply_ko ? el("button", { class: "tool", onclick: () => { koLine.hidden = !koLine.hidden; koBtn.classList.toggle("on", !koLine.hidden); } }, "뜻") : null;
