@@ -606,13 +606,11 @@ const TTS_VOICES = LANG === "en" ? [
   ["au_f", "🇦🇺 호주 여성"],
   ["au_m", "🇦🇺 호주 남성"],
 ] : [
-  ["random", "🎲 랜덤 (남·녀 6명)"],
-  ["f", "여성 1 · 차분"],
-  ["f2", "여성 2 · 밝음"],
-  ["f3", "여성 3 · 또렷"],
-  ["m", "남성 1 · 표준"],
-  ["m2", "남성 2 · 중저음"],
-  ["m3", "남성 3 · 비즈니스"],
+  ["random", "🎲 랜덤 (남·녀 4명)"],
+  ["f", "여성 1 · 부드러움"],
+  ["f2", "여성 2 · 따뜻함"],
+  ["m", "남성 1 · 편한 말투"],
+  ["m2", "남성 2 · 친근함"],
 ];
 const TTS_VOICE_POOL = TTS_VOICES.map(([k]) => k).filter((k) => k !== "random");
 const ttsEngine = () => getPref("ttsEngine", "google");
@@ -656,7 +654,7 @@ function fetchTtsUrl(text, voice = ttsVoice(), ttsLang = "") {
   const cachePath = `/talk-tts/${effLang}/${vKey}/${h}-${clean.length}`;
   const p = (async () => {
     try {
-      const cache = "caches" in window ? await caches.open("talk-tts-v1").catch(() => null) : null;
+      const cache = "caches" in window ? await caches.open("talk-tts-v2").catch(() => null) : null;
       const hit = cache && (await cache.match(cachePath));
       if (hit) {
         const blob = await hit.blob();
