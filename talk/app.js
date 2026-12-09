@@ -178,12 +178,149 @@ async function load() {
   if (!pick.level) pick.level = S.profile.level;
   renderTop();
   renderHome();
+  if (LANG === "ja") loadJaPitch();
   if (S.current) { renderLesson(); }
   api("/api/vocab/state", { method: "POST", body: "{}" }).then((x) => {
     VB = x;
     SAVED = new Set((x.saved || []).map((i) => i.w));
     SAVED_IDS = new Map((x.saved || []).map((i) => [i.w, i.id]));
   }).catch(() => {});
+}
+// ---------- 일본어 요미카타 높낮이(도쿄 표준 고저 악센트, Kanjium 124k 사전) ----------
+const JA_PITCH = { ready: false, loading: false, wr: new Map(), w: new Map(), r: new Map() };
+const JA_SMALL_KANA = new Set(["ゃ","ゅ","ょ","ぁ","ぃ","ぅ","ぇ","ぉ","ゎ","ャ","ュ","ョ","ァ","ィ","ゥ","ェ","ォ","ヮ"]);
+const jaPitchStyle = () => localStorage.getItem("jaPitchStyle") || "step"; // step(추천: 윗선+↓) | arrow(글자 아래 대각선 화살표) | off
+function kataToHira(t) { return String(t || "").replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60)); }
+function splitJaMoras(yomi) {
+  const out = [];
+  for (const ch of String(yomi || "")) {
+    if (JA_SMALL_KANA.has(ch) && out.length) out[out.length - 1] += ch;
+    else out.push(ch);
+  }
+  return out;
+}
+function parseJaPitchTsv(text) {
+  const { wr, w, r } = JA_PITCH;
+  wr.clear(); w.clear(); r.clear();
+  for (const line of text.split(/\r?\n/)) {
+    if (!line) continue;
+    const t1 = line.indexOf("\t");
+    const t2 = t1 >= 0 ? line.indexOf("\t", t1 + 1) : -1;
+    if (t1 < 0 || t2 < 0) continue;
+    const word = line.slice(0, t1);
+    const rd = line.slice(t1 + 1, t2) || word;
+    const p = Number(line.slice(t2 + 1));
+    if (!Number.isInteger(p) || p < 0) continue;
+    const rh = kataToHira(rd);
+    const k = word + "\t" + rh;
+    if (!wr.has(k)) wr.set(k, p);
+    if (!w.has(word)) w.set(word, p);
+    if (!r.has(rh)) r.set(rh, p);
+    else if (r.get(rh) !== p) r.set(rh, -1);
+  }
+  JA_PITCH.ready = true;
+  hydrateJaPitch();
+}
+async function loadJaPitch() {
+  if (LANG !== "ja" || JA_PITCH.ready || JA_PITCH.loading) return;
+  JA_PITCH.loading = true;
+  const url = "./ja-pitch.tsv?v=1";
+  try {
+    let txt = "";
+    const cache = "caches" in window ? await caches.open("talk-pitch-v1").catch(() => null) : null;
+    const hit = cache && (await cache.match(url));
+    if (hit) { txt = await hit.text(); }
+    else {
+      const res = await fetch(url);
+      if (res.ok) {
+        txt = await res.text();
+        cache?.put(url, new Response(txt, { headers: { "content-type": "text/tab-separated-values; charset=utf-8" } })).catch(() => {});
+      }
+    }
+    if (txt) parseJaPitchTsv(txt);
+  } catch (e) { console.warn("ja-pitch", e); }
+  JA_PITCH.loading = false;
+}
+function jaPitchOf(word, reading) {
+  if (!JA_PITCH.ready) return -1;
+  const w = String(word || "").trim().replace(/[。！？!?、.,「」『』（）()\s]/g, "");
+  const r = kataToHira(String(reading || "").trim().replace(/[。！？!?、.,「」『』（）()\s]/g, ""));
+  if (!r || /[。！？、\s]/.test(reading || "")) return -1;
+  const moras = splitJaMoras(r);
+  if (moras.length < 2 || moras.length > 12) return -1;
+  const { wr, w: wm, r: rm } = JA_PITCH;
+  if (w && wr.has(w + "\t" + r)) return wr.get(w + "\t" + r);
+  if (w.endsWith("する") && r.endsWith("する") && moras.length >= 4) {
+    const bw = w.slice(0, -2), br = r.slice(0, -2);
+    if (wr.has(bw + "\t" + br)) return wr.get(bw + "\t" + br);
+  }
+  if (w && !/[一-龥々]/.test(w) && wm.has(w)) return wm.get(w);
+  const rp = rm.get(r);
+  if (rp != null && rp >= 0) return rp;
+  return -1;
+}
+function buildJaPitchSpan(word, reading, pitch, compact) {
+  const style = jaPitchStyle();
+  const moras = splitJaMoras(String(reading || "").trim());
+  if (pitch < 0 || moras.length < 2) return document.createTextNode(String(reading || ""));
+  const lv = moras.map((_, i) => (pitch === 0 ? (i === 0 ? 0 : 1) : pitch === 1 ? (i === 0 ? 1 : 0) : (i === 0 ? 0 : i < pitch ? 1 : 0)));
+  if (style === "arrow") {
+    const cw = compact ? 15 : 22, pad = compact ? 4 : 6, h = compact ? 14 : 18;
+    const yHi = compact ? 3.5 : 4.5, yLo = h - (compact ? 3 : 4);
+    const W = moras.length * cw + pad * 2;
+    const pts = lv.map((v, i) => ({ x: pad + i * cw + cw / 2, y: v ? yHi : yLo }));
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("width", String(W));
+    svg.setAttribute("height", String(h));
+    svg.setAttribute("viewBox", `0 0 ${W} ${h}`);
+    svg.setAttribute("class", "jp-arr-svg");
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", pts.map((p, i) => `${i ? "L" : "M"}${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(" "));
+    svg.appendChild(path);
+    const addHead = (x0, y0, x1, y1, mx, my, len) => {
+      const ang = Math.atan2(y1 - y0, x1 - x0);
+      const pl = document.createElementNS(ns, "polyline");
+      const p1 = `${(mx - len * Math.cos(ang - 0.55)).toFixed(1)},${(my - len * Math.sin(ang - 0.55)).toFixed(1)}`;
+      const p2 = `${mx.toFixed(1)},${my.toFixed(1)}`;
+      const p3 = `${(mx - len * Math.cos(ang + 0.55)).toFixed(1)},${(my - len * Math.sin(ang + 0.55)).toFixed(1)}`;
+      pl.setAttribute("points", `${p1} ${p2} ${p3}`);
+      svg.appendChild(pl);
+    };
+    const aLen = compact ? 4.2 : 5.2;
+    for (let i = 1; i < pts.length; i++) {
+      if (pts[i].y !== pts[i - 1].y) addHead(pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y, (pts[i - 1].x + pts[i].x) / 2, (pts[i - 1].y + pts[i].y) / 2, aLen);
+    }
+    const last = pts[pts.length - 1], prev = pts[pts.length - 2];
+    addHead(prev.x, prev.y, last.x, last.y, last.x, last.y, aLen);
+    const row = el("span", { class: "jp-arr-txt", style: `padding:0 ${pad}px` }, moras.map((m) => el("span", { style: `width:${cw}px` }, m)));
+    return el("span", { class: "jp-arr" + (compact ? " sm" : ""), lang: "ja", title: `도쿄 표준 높낮이 [${pitch}]` }, row, svg);
+  }
+  return el("span", { class: "jp-step" + (compact ? " sm" : ""), lang: "ja", title: `도쿄 표준 높낮이 [${pitch}]` },
+    moras.map((m, i) => el("span", { class: "jp-m" + (lv[i] ? " hi" : "") + (pitch > 0 && i === pitch - 1 ? " drop" : "") }, m)));
+}
+function jaPitchNode(word, reading, { compact = false } = {}) {
+  const rd = String(reading || "").trim();
+  if (!rd || LANG !== "ja" || jaPitchStyle() === "off") return rd;
+  if (!JA_PITCH.ready) {
+    loadJaPitch();
+    const sp = el("span", { class: "ja-rd-pending" }, rd);
+    sp.dataset.pw = String(word || "");
+    sp.dataset.pr = rd;
+    sp.dataset.pc = compact ? "1" : "0";
+    return sp;
+  }
+  const p = jaPitchOf(word, rd);
+  return p >= 0 ? buildJaPitchSpan(word, rd, p, compact) : rd;
+}
+function hydrateJaPitch() {
+  if (!JA_PITCH.ready || LANG !== "ja" || jaPitchStyle() === "off") return;
+  document.querySelectorAll(".ja-rd-pending").forEach((sp) => {
+    const w = sp.dataset.pw || "", r = sp.dataset.pr || "", compact = sp.dataset.pc === "1";
+    const p = jaPitchOf(w, r);
+    if (p >= 0) sp.replaceWith(buildJaPitchSpan(w, r, p, compact));
+    else sp.classList.remove("ja-rd-pending");
+  });
 }
 let VB = null;               // 단어장 상태
 let SAVED = new Set();       // 저장한 말
@@ -1036,6 +1173,16 @@ function openSettingsModal() {
       if (currentView === "home") renderHome();
       openSettingsModal();
     } }, t))),
+    ...(LANG === "ja" ? [
+      el("div", { class: "h" }, "요미카타 높낮이 (도쿄 표준 악센트)"),
+      el("div", { class: "chips" }, [["step", "윗선 + ↓ (추천)"], ["arrow", "아래 대각선 화살표"], ["off", "끄기"]].map(([v, t]) => el("button", { class: "chip" + (jaPitchStyle() === v ? " on" : ""), onclick: () => {
+        localStorage.setItem("jaPitchStyle", v); openSettingsModal(); if (currentView === "weak") renderWeak(); else if (currentView === "course") renderCourse();
+      } }, t))),
+      jaPitchStyle() !== "off" ? el("div", { class: "jp-preview" },
+        [["雨", "あめ", "비"], ["飴", "あめ", "사탕"], ["食べる", "たべる", "먹다"], ["公園", "こうえん", "공원"]].map(([w, r, m]) =>
+          el("span", { class: "jp-prev-item" }, el("b", { lang: "ja" }, w), " ", jaPitchNode(w, r, { compact: true }), el("small", {}, m)))) : null,
+      el("div", { class: "level-desc" }, "표준어 사전(12만 어휘) 기준으로 낱말·표현의 높낮이를 표시해요. 사전에 없는 문장·고유명사는 틀린 표시 없이 원래대로 나와요."),
+    ] : []),
     el("div", { class: "h" }, "통과할 때 띵동 소리"),
     el("div", { class: "chips" }, [["1", "켜기"], ["0", "끄기"]].map(([v, t]) => el("button", { class: "chip" + (getPref("passSound", "1") === v ? " on" : ""), onclick: () => {
       setPref("passSound", v); openSettingsModal(); if (v === "1") dingDong();
@@ -2129,7 +2276,7 @@ function videoEl(v) {
     const sp = el("button", { class: "mini" }, "🔊");
     sp.onclick = () => speak(e.ja, { btn: sp });
     return el("div", { class: "vx" }, el("span", { class: "vx-n" }, "v" + i), el("div", { class: "vx-body" },
-      el("div", {}, el("b", { lang: LANG }, e.ja), " ", el("span", { class: "rd" }, e.reading), " ", sp),
+      el("div", {}, el("b", { lang: LANG }, e.ja), " ", el("span", { class: "rd" }, jaPitchNode(e.ja, e.reading, { compact: true })), " ", sp),
       el("div", { class: "mn" }, e.meaning_ko), el("div", { class: "vx-line", lang: LANG }, "「" + e.line + "」")));
   });
   const lines = v.lines.map((l) => {
@@ -2285,7 +2432,7 @@ function hardEl(w) {
   const b = el("button", { disabled: saved, onclick: async () => {
     try { const r = await api("/api/weak/add", { method: "POST", body: JSON.stringify({ text: w.word, reading: w.reading, meaning_ko: w.meaning_ko, kind: "listening" }) }); S.weak = r.weak; b.textContent = "담음 ✓"; b.disabled = true; } catch (e) { toast(e.message); }
   } }, saved ? "노트에 있음" : "+ 노트");
-  return el("div", { class: "hard-item" }, el("b", { lang: LANG }, w.word), el("span", { class: "rd" }, w.reading), el("span", { class: "mn" }, w.meaning_ko), starBtn({ text: w.word, reading: w.reading, meaning_ko: w.meaning_ko }), b);
+  return el("div", { class: "hard-item" }, el("b", { lang: LANG }, w.word), el("span", { class: "rd" }, jaPitchNode(w.word, w.reading, { compact: true })), el("span", { class: "mn" }, w.meaning_ko), starBtn({ text: w.word, reading: w.reading, meaning_ko: w.meaning_ko }), b);
 }
 
 // 내 말 + 빨간 펜
@@ -3838,7 +3985,7 @@ function speakDrillCard({ target, reading = "", ko = "", stageLabel = "", maskMo
     const blindStage = el("div", { class: "spkc-blind-box" }, blindSub, blindKo, ordLineEl(koOrder), blindNote);
     const openStage = el("div", { class: "spkc-open-box" },
       sentHost,
-      maskMode === "open" && reading && reading !== target ? el("div", { class: "spk-reading" }, LANG === "en" ? `👂 ${reading}` : reading) : null,
+      maskMode === "open" && reading && reading !== target ? el("div", { class: "spk-reading" }, LANG === "en" ? `👂 ${reading}` : jaPitchNode(target, reading)) : null,
       ko ? el("div", { class: "spk-hint-row", style: "margin-top:8px" }, el("span", { class: "spk-hint-tag" }, "Hint"), el("span", {}, ko)) : null,
       ordLineEl(koOrder));
     if (isBlind) openStage.hidden = true;
@@ -3942,7 +4089,7 @@ function speakDrillCard({ target, reading = "", ko = "", stageLabel = "", maskMo
       starBtn({ text: target, reading, meaning_ko: ko, kind: "sentence" })),
     el("div", { class: "spk-stage" },
       sentHost,
-      maskMode === "open" && LANG === "ja" && reading ? el("div", { class: "spk-reading" }, reading) : null),
+      maskMode === "open" && LANG === "ja" && reading ? el("div", { class: "spk-reading" }, jaPitchNode(target, reading)) : null),
     ko ? el("div", { class: "spk-hint-row" }, el("span", { class: "spk-hint-tag" }, "Hint"), el("span", {}, ko)) : null,
     limit ? el("div", { class: "limit" }, bar) : null,
     heardEl,
@@ -4571,7 +4718,7 @@ function stepPrep(body) {
       el("div", { class: "prep-txt" },
         el("div", { class: "prep-top" },
           el("b", { lang: LANG }, e.ja),
-          e.reading && e.reading !== e.ja ? el("span", { class: "rd" }, e.reading) : null),
+          e.reading && e.reading !== e.ja ? el("span", { class: "rd" }, jaPitchNode(e.ja, e.reading, { compact: true })) : null),
         el("div", { class: "prep-mn" }, e.meaning_ko),
         e.example_ja ? el("div", { class: "prep-ex", lang: LANG }, `→ ${e.example_ja}`) : null),
       el("div", { class: "prep-acts", onclick: (ev) => ev.stopPropagation() },
@@ -6044,7 +6191,7 @@ function stepCards(body, key) {
           starBtn({ text: w.ja, reading: w.reading, meaning_ko: w.meaning_ko, ex_ja: w.example_ja || "", ex_ko: w.example_ko || "" })),
         w.emoji ? el("div", { class: "ans-emoji", style: "margin:0 0 6px" }, w.emoji) : null,
         el("div", { class: "ans-q big", lang: LANG, style: "margin:2px 0 4px" }, w.ja),
-        w.reading ? el("div", { class: "spk-reading" }, w.reading) : null,
+        w.reading ? el("div", { class: "spk-reading" }, jaPitchNode(w.ja, w.reading)) : null,
         el("div", { class: "spk-hint-row", style: "margin:8px auto 12px" }, el("span", { class: "spk-hint-tag" }, "뜻"), el("span", {}, w.meaning_ko)),
         w.example_ja ? el("div", { class: "card-cloze-ex", style: "text-align:left" },
           el("div", { class: "lab blue", style: "margin-bottom:4px" }, "예문 (따라 말하면 파란색으로 칠해져요)"),
@@ -6075,7 +6222,7 @@ function stepCards(body, key) {
       phaseBar,
       el("div", { class: "card" }, el("div", { class: "big", style: "font-size:26px;font-weight:800" }, `한 번에 ${first} / ${list.length}`),
         el("div", { class: "note" }, `다시 해서 맞힌 것 ${fixed}개 · 3초 안에 맞힌 것 ${list.filter((_, i) => CR.answers[i]?.ok && CR.answers[i].sec <= 3).length}개`)),
-      list.map((w, i) => { const a = CR.answers[i] || {}; return el("div", { class: "hard-item" }, el("span", {}, a.ok ? "⭕" : a.fixed ? "🔁" : "❌"), el("b", { lang: LANG }, w.ja), el("span", { class: "rd" }, w.reading), el("span", { class: "mn" }, w.meaning_ko)); }),
+      list.map((w, i) => { const a = CR.answers[i] || {}; return el("div", { class: "hard-item" }, el("span", {}, a.ok ? "⭕" : a.fixed ? "🔁" : "❌"), el("b", { lang: LANG }, w.ja), el("span", { class: "rd" }, jaPitchNode(w.ja, w.reading, { compact: true })), el("span", { class: "mn" }, w.meaning_ko)); }),
       el("button", { class: "primary", style: "margin-top:12px", onclick: nextStep }, "다음 단계 ▶"));
     return;
   }
@@ -6129,7 +6276,7 @@ function stepCards(body, key) {
         el("span", { class: "spk-pill " + (ok ? "ok" : "bad") }, ok ? "✓" : "다시 확인"),
         starBtn({ text: w.ja, reading: w.reading, meaning_ko: w.meaning_ko, ex_ja: w.example_ja || "", ex_ko: w.example_ko || "" })),
       el("div", { class: "ans-q big", lang: LANG, style: "margin:4px 0" }, w.ja),
-      w.reading ? el("div", { class: "spk-reading" }, w.reading) : null,
+      w.reading ? el("div", { class: "spk-reading" }, jaPitchNode(w.ja, w.reading)) : null,
       useCloze ? el("div", { class: "card-cloze-ex" }, doneSent, w.example_ko ? el("div", { class: "cc-ko" }, w.example_ko) : null)
         : w.example_ja ? el("div", { class: "model", lang: LANG, style: "margin-top:8px" }, w.example_ja, el("div", { class: "note" }, w.example_ko)) : null,
       el("div", { class: "spk-compare" }, sp),
@@ -7467,7 +7614,7 @@ function renderWrite(root) {
       el("div", { class: "wr-big" }, `${WR.right} / ${n}`),
       el("div", { class: "level-desc", style: "text-align:center" }, miss.length ? `틀린 ${miss.length}개는 다음 쓰기에서 먼저 다시 나와요.` : "다 맞혔어요 👏"),
       miss.length ? el("div", { class: "rdp-words" }, miss.map((it) => el("div", { class: "rdp-w" },
-        el("b", { lang: LANG }, it.type === "word" ? it.w : it.ja), LANG === "ja" ? el("span", { class: "rd" }, it.r) : null, el("span", { class: "mn" }, it.type === "word" ? it.m : it.ko),
+        el("b", { lang: LANG }, it.type === "word" ? it.w : it.ja), LANG === "ja" ? el("span", { class: "rd" }, jaPitchNode(it.type === "word" ? it.w : it.ja, it.r, { compact: true })) : null, el("span", { class: "mn" }, it.type === "word" ? it.m : it.ko),
         starBtn(it.type === "word" ? { text: it.w, reading: it.r || "", meaning_ko: it.m, kind: "word", ex_ja: it.ex || "" } : { text: it.ja, reading: it.r || "", meaning_ko: it.ko, kind: "sentence" })))) : null,
       el("button", { class: "primary", style: "width:100%;margin-top:12px", onclick: () => { const m = WR.mode; WR = { phase: "idle", items: [], i: 0, wrong: [], round: 1, right: 0, loading: false, mode: m }; startWrite(m); } }, "새 문제 10개"),
       el("button", { class: "secondary", style: "width:100%;margin-top:8px", onclick: () => { WR.phase = "idle"; renderRead(); } }, "끝내기")));
@@ -7651,7 +7798,7 @@ function openReadPeek(r, sp, text, start, ev) {
   sp.classList.add("peek");
   const G = readGloss(r);
   const wordRow = (w, hit) => el("div", { class: "rdp-w" + (hit ? " hit" : "") },
-    el("b", { lang: LANG }, w.w), w.r && w.r !== w.w ? el("span", { class: "rd" }, w.r) : null, el("span", { class: "mn" }, w.m || ""),
+    el("b", { lang: LANG }, w.w), w.r && w.r !== w.w ? el("span", { class: "rd" }, jaPitchNode(w.w, w.r, { compact: true })) : null, el("span", { class: "mn" }, w.m || ""),
     w.m ? starBtn({ text: w.w, reading: w.r || "", meaning_ko: w.m, kind: "word", ex_ja: sent, ex_ko: w.ko || "" }) : null);
   // 영어: 누른 단어가 풀이 목록에 없으면 따로 뜻을 찾아 맨 위에 보여 줌
   const tapSlot = el("div");
@@ -8010,7 +8157,7 @@ function renderAloudSummary(root) {
       el("div", {}, el("div", { class: "big" }, "막힘 없이 읽은 문장"), el("div", { class: "sub" }, `읽은 문장 ${tried.length}/${res.length} · ${fmtTime(A.started ? (Date.now() - A.started) / 1000 : 0)} · 막힌 낱말 ${words.length}개는 약점 노트에 담았어요`)))),
     words.length ? [el("div", { class: "h" }, "막힌 낱말 읽는 법"), el("div", { class: "hard" }, words.map((w) => {
       const sp = el("button", { class: "mini" }, "🔊"); sp.onclick = () => speak(w.w, { btn: sp });
-      return el("div", { class: "hard-item" }, el("b", { lang: LANG }, w.w), el("span", { class: "rd" }, w.r), el("span", { class: "mn" }, w.m), sp);
+      return el("div", { class: "hard-item" }, el("b", { lang: LANG }, w.w), el("span", { class: "rd" }, jaPitchNode(w.w, w.r, { compact: true })), el("span", { class: "mn" }, w.m), sp);
     }))] : null,
     el("div", { class: "h" }, "문장별"),
     res.map((x, i) => el("div", { class: "al-row" + (x.r.tries && !x.r.ok ? " bad" : "") + (!x.r.tries ? " skip" : "") }, el("span", {}, !x.r.tries ? "·" : x.r.ok ? "⭕" : "△"), el("span", { lang: LANG }, x.s.ja))),
@@ -8385,7 +8532,7 @@ function rvRow(x) {
     } }, "지우기")) : null;
   return el("div", { class: "rv-row" + (open ? " open" : ""), onclick: () => { RVUI.open = open ? "" : x.id; renderWeak(); } },
     el("div", { class: "rv-row-top" }, el("b", { lang: LANG }, x.w), el("span", { class: "rv-st" + (st === "헷갈림" ? " hot" : "") }, st), sp),
-    x.m ? el("div", { class: "rv-m" }, LANG === "ja" && x.r && x.r !== x.w ? `${x.r} · ${x.m}` : x.m) : null,
+    x.m ? el("div", { class: "rv-m" }, LANG === "ja" && x.r && x.r !== x.w ? [jaPitchNode(x.w, x.r, { compact: true }), " · ", x.m] : x.m) : null,
     open && x.ex ? el("div", { class: "rv-ex" }, el("div", {}, x.ex), x.exKo ? el("span", {}, x.exKo) : null) : null,
     acts);
 }
@@ -8493,7 +8640,7 @@ function rvPeekCard(root, head, x, idx, go) {
   const card = el("div", { class: "card spk-card rv-peek" },
     el("span", { class: "spkc-badge st-open" }, `👀 이전 단어 확인${stTag}`),
     el("div", { class: "rv-peek-w", lang: LANG }, x.w),
-    x.r && x.r !== x.w ? el("div", { class: "rv-intro-r", lang: LANG === "ja" ? "ja" : "ko" }, x.r) : null,
+    x.r && x.r !== x.w ? el("div", { class: "rv-intro-r", lang: LANG === "ja" ? "ja" : "ko" }, jaPitchNode(x.w, x.r)) : null,
     x.m ? el("div", { class: "rv-intro-m" }, x.m) : null,
     x.ex ? el("div", { class: "rv-peek-box" }, el("b", { lang: LANG }, x.ex), x.exKo ? el("div", {}, x.exKo) : null) : null,
     el("div", { class: "model-tools", style: "justify-content:center;margin-top:10px" }, spW, spEx, starBtn({ text: x.w, reading: x.r || "", meaning_ko: x.m || "", kind: x.kind || "word", ex_ja: x.ex || "", ex_ko: x.exKo || "" })),
@@ -8627,7 +8774,7 @@ function rvIntroCard(root, head, x, idx, go) {
         el("div", { class: "les-quiz-top" },
           el("span", { class: "spkc-badge st-cloze" }, "🔇 ① 새 낱말 · 보고 익히기"),
           el("div", { class: "rv-sil-q rv-intro-w", lang: LANG }, x.w),
-          x.r && x.r !== x.w ? el("div", { class: "rv-intro-r", lang: LANG === "ja" ? "ja" : "ko" }, x.r) : null,
+          x.r && x.r !== x.w ? el("div", { class: "rv-intro-r", lang: LANG === "ja" ? "ja" : "ko" }, jaPitchNode(x.w, x.r)) : null,
           el("div", { class: "rv-intro-m" }, x.m)),
         x.ex ? el("div", { class: "rv-ans" }, el("div", { class: "note", lang: LANG }, x.ex), x.exKo ? el("span", {}, x.exKo) : null) : null),
       nextB);
