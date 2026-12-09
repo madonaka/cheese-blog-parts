@@ -7039,7 +7039,7 @@ function renderListen(root) {
       const resume = LS.phase === "ready" && LS.item;
       const wait = { short: "15초", mid: "30초", long: "1분", xl: "1~2분" }[LS.length] || "15초";
       return [
-        resume ? el("button", { class: "primary", onclick: () => { LS.phase = "play"; LS.plays = 0; LS.answers = []; LS.revealed = new Set(); renderRead(); } }, `이어서 듣기: ${LS.item.title_ko}`) : null,
+        resume ? el("button", { class: "primary", onclick: () => { LS.phase = "play"; LS.plays = 0; LS.answers = []; LS.revealed = new Set(); LS.koSeen = new Set(); renderRead(); } }, `이어서 듣기: ${LS.item.title_ko}`) : null,
         resume ? el("div", { class: "hint-line" }, `만들어 두고 아직 안 푼 듣기예요 (${LS.item.genreName || ""}).`) : null,
         el("button", { class: resume ? "secondary today-go" : "primary today-go", disabled: !!LS.loading, onclick: () => fetchListening(true) },
           LS.loading === "today" ? "듣기를 만드는 중… (15초쯤)" : hasCourse ? "🎧 오늘 듣기 · 배운 말로 1분" : "🎧 오늘 듣기 · 1분"),
@@ -7121,7 +7121,7 @@ async function openLib(id) {
   LS.opening = true;
   try {
     const r = await api("/api/listen/open", { method: "POST", body: JSON.stringify({ id }) });
-    LS.item = r.listening; S.listening = r.listening; LS.phase = "play"; LS.plays = 0; LS.answers = []; LS.revealed = new Set(); if (r.listenLib) S.listenLib = r.listenLib; LS.result = null;
+    LS.item = r.listening; S.listening = r.listening; LS.phase = "play"; LS.plays = 0; LS.answers = []; LS.revealed = new Set(); LS.koSeen = new Set(); if (r.listenLib) S.listenLib = r.listenLib; LS.result = null;
   } catch (e) { toast(e.message); }
   LS.opening = false;
   if (currentView === "read") renderRead();
@@ -7133,7 +7133,7 @@ async function fetchListening(today = false) {
   try {
     const r = await api("/api/listen/new", { method: "POST", body: JSON.stringify(today ? { fromCourse: true, length: "short" } : { level: pick.level, genre: LS.genre, length: LS.length, sub: LS.sub,
       custom: LS.sub === "custom" && LS.custom.trim() ? { name: LS.custom.trim(), hint: "", typed: true } : (LS.more[LS.genre] || []).find((x) => x.key === LS.sub) || null }) });
-    LS.item = r.listening; S.listening = r.listening; LS.phase = "play"; LS.plays = 0; LS.answers = []; LS.revealed = new Set(); if (r.listenLib) S.listenLib = r.listenLib;
+    LS.item = r.listening; S.listening = r.listening; LS.phase = "play"; LS.plays = 0; LS.answers = []; LS.revealed = new Set(); LS.koSeen = new Set(); if (r.listenLib) S.listenLib = r.listenLib;
   } catch (e) { toast(e.message); }
   LS.loading = false;
   if (currentView === "read") renderRead();
@@ -7141,9 +7141,18 @@ async function fetchListening(today = false) {
 function listenPlay(root) {
   const x = LS.item;
   LS.revealed ||= new Set();
-  const rows = x.lines.map((l, i) => el("div", { class: "ls-line " + (l.gender === "m" ? "m" : "f") },
-    el("span", { class: "ls-who", title: "여기부터 듣기", onclick: () => { if (!LS.plays) LS.plays = 1; playItem(x, i, mark); } }, "▸ " + l.speaker),
-    el("span", { class: "ls-text" + (LS.revealed.has(i) ? "" : " hidden"), lang: LANG, onclick: (e) => { LS.revealed.add(i); e.target.classList.remove("hidden"); } }, l.text)));
+  LS.koSeen ||= new Set();
+  // 줄마다: 이 줄만 다시 듣기 · 뜻(한국어, 기본 숨김. 하나라도 열면 첫 듣기 보너스 없음)
+  const rows = x.lines.map((l, i) => {
+    const one = el("button", { class: "mini", title: "이 줄만 다시 듣기", onclick: () => { if (!LS.plays) LS.plays = 1; playItem(x, i, mark, true); } }, "↺ 이 줄만");
+    const koEl = l.ko ? el("div", { class: "ls-ko", hidden: !LS.koSeen.has(i) }, l.ko) : null;
+    const koB = koEl ? el("button", { class: "mini" + (LS.koSeen.has(i) ? " on" : ""), title: "한국어 뜻 보기 (보면 첫 듣기 보너스 없음)", onclick: () => { LS.koSeen.add(i); koEl.hidden = !koEl.hidden; koB.classList.toggle("on", !koEl.hidden); } }, "뜻") : null;
+    return el("div", { class: "ls-line " + (l.gender === "m" ? "m" : "f") },
+      el("span", { class: "ls-who", title: "여기부터 끝까지 듣기", onclick: () => { if (!LS.plays) LS.plays = 1; playItem(x, i, mark); } }, "▸ " + l.speaker),
+      el("div", { class: "ls-body" },
+        el("span", { class: "ls-text" + (LS.revealed.has(i) ? "" : " hidden"), lang: LANG, onclick: (e) => { LS.revealed.add(i); e.target.classList.remove("hidden"); } }, l.text),
+        koEl, el("div", { class: "model-tools" }, one, koB)));
+  });
   const prog = el("div", { class: "note" }, `${x.lines.length}줄`);
   const mark = (k) => { rows.forEach((r, i) => r.classList.toggle("now", i === k)); if (k >= 0) { prog.textContent = `${k + 1} / ${x.lines.length}줄`; if (x.lines.length > 12) rows[k].scrollIntoView({ block: "center", behavior: "smooth" }); } };
   const playB = el("button", { class: "primary big-play" }, LS.plays ? `▶ 다시 듣기 (${LS.plays + 1}번째)` : "▶ 듣기 시작");
@@ -7173,7 +7182,7 @@ function listenPlay(root) {
     el("div", { class: "task", style: "margin-left:0" }, "상황: " + x.situation_ko),
     factNote(x),
     el("div", { class: "row-btns" }, playB, stopB), prog,
-    el("div", { class: "card ls-box" }, el("div", { class: "note", style: "margin-bottom:6px" }, "자막은 가려져 있어요. 정 모르겠으면 줄을 눌러 보세요."), rows),
+    el("div", { class: "card ls-box" }, el("div", { class: "note", style: "margin-bottom:6px" }, x.lines.some((l) => l.ko) ? "자막은 가려져 있어요. 정 모르겠으면 줄을 눌러 보세요. 「뜻」을 열면 첫 듣기 보너스는 없어져요." : "자막은 가려져 있어요. 정 모르겠으면 줄을 눌러 보세요."), rows),
     !quiz ? el("button", { class: "primary", disabled: false, onclick: () => { if (!LS.plays) { toast("먼저 한 번 들어 보세요"); return; } stopLines(); LS.phase = "quiz"; renderRead(); } }, "다 들었어요 → 문제 풀기") : null,
     quizNodes);
 }
@@ -7183,7 +7192,7 @@ async function submitListenUI(btn) {
   if (btn) btn.disabled = true;
   stopLines();
   try {
-    const r = await api("/api/listen/submit", { method: "POST", body: JSON.stringify({ id: LS.item.id, answers: LS.answers, plays: LS.plays }) });
+    const r = await api("/api/listen/submit", { method: "POST", body: JSON.stringify({ id: LS.item.id, answers: LS.answers, plays: LS.plays, koPeek: LS.koSeen?.size || 0 }) });
     LS.result = r; LS.phase = "result"; S.listening = null;
     if (r.listenLib) S.listenLib = r.listenLib;
     S.listenings = [...(S.listenings || []), r.result]; S.xp = r.xp; S.todayXp = r.todayXp; renderTop();
@@ -7218,7 +7227,7 @@ function listenResult(root) {
   const koAllB = hasKo ? el("button", { class: "secondary", onclick: () => { allKoOpen = !allKoOpen; koEls.forEach((n) => { n.hidden = !allKoOpen; }); koAllB.textContent = allKoOpen ? "🙈 전체 뜻 숨기기" : "📖 전체 뜻 보기"; } }, "📖 전체 뜻 보기") : null;
   put(root, rmSwitch(),
     el("div", { class: "card" }, el("div", { class: "report-top" }, el("div", { class: `stamp txt ${res.correct === res.total ? "g-S" : res.correct >= res.total - 1 ? "g-A" : "g-C"}` }, `${res.correct}/${res.total}`),
-      el("div", {}, el("div", { class: "big" }, `+${res.score}점`), el("div", { class: "sub" }, `${res.plays}번 듣고 풀었어요 · ${x.title_ko}`)))),
+      el("div", {}, el("div", { class: "big" }, `+${res.score}점`), el("div", { class: "sub" }, `${res.plays}번 듣고 풀었어요${res.koPeek ? ` · 뜻 ${res.koPeek}줄 봄` : ""} · ${x.title_ko}`)))),
     el("div", { class: "h" }, "해설"),
     R2.answers.map((a, i) => el("div", { class: "card q" }, el("div", { class: "q-t" }, `${a.ok ? "⭕" : "❌"} ${i + 1}. ${x.questions[i].q_ko}`),
       el("div", { class: "note" }, `정답 ${"①②③④"[a.answer]} ${x.questions[i].choices[a.answer]}` + (a.ok ? "" : ` · 내 답 ${"①②③④"[a.mine] || "-"}`)), el("div", { class: "note tip" }, a.explain_ko))),
