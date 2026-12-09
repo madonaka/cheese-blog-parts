@@ -595,16 +595,15 @@ function noiseOff() {
 // ---------- Google Cloud TTS (Neural2) 통합 엔진 + Cache API 영구 캐시 + 브라우저 자동 폴백 ----------
 let TTS_BROKEN = false; // 서버 인증 없음/월 한도 초과 시 세션 중 반복 지연 방지
 let TTS_WARNED = false;
+// 영어: Chirp 3 HD, 억양 4가지 × 여2·남2 (12/9). 열쇠 앞머리가 억양(없으면 미국). 서버 VOICE_CATALOG 와 열쇠를 맞출 것
+const TTS_ACCENTS = [["us", "🇺🇸 미국"], ["uk", "🇬🇧 영국"], ["in", "🇮🇳 인도"], ["au", "🇦🇺 호주"]];
+const accentOf = (k) => (/^(uk|in|au)_/.exec(k || "") || [, "us"])[1];
 const TTS_VOICES = LANG === "en" ? [
-  ["random", "🎲 랜덤 (미·영·호 섞기)"],
-  ["f", "🇺🇸 미국 여성 1"],
-  ["f2", "🇺🇸 미국 여성 2"],
-  ["m", "🇺🇸 미국 남성 1"],
-  ["m2", "🇺🇸 미국 남성 2"],
-  ["uk_f", "🇬🇧 영국 여성"],
-  ["uk_m", "🇬🇧 영국 남성"],
-  ["au_f", "🇦🇺 호주 여성"],
-  ["au_m", "🇦🇺 호주 남성"],
+  ["random", "🎲 랜덤 (억양 섞기)"],
+  ["f", "여성 1 · 따뜻함"], ["f2", "여성 2 · 산뜻함"], ["m", "남성 1 · 경쾌함"], ["m2", "남성 2 · 친근함"],
+  ["uk_f", "여성 1 · 경쾌함"], ["uk_f2", "여성 2 · 부드러움"], ["uk_m", "남성 1 · 편한 말투"], ["uk_m2", "남성 2 · 느긋함"],
+  ["in_f", "여성 1 · 산뜻함"], ["in_f2", "여성 2 · 경쾌함"], ["in_m", "남성 1 · 느긋함"], ["in_m2", "남성 2 · 경쾌함"],
+  ["au_f", "여성 1 · 느긋함"], ["au_f2", "여성 2 · 따뜻함"], ["au_m", "남성 1 · 생기 있음"], ["au_m2", "남성 2 · 친근함"],
 ] : [
   ["random", "🎲 랜덤 (남·녀 4명)"],
   ["f", "여성 1 · 부드러움"],
@@ -617,6 +616,8 @@ const ttsEngine = () => getPref("ttsEngine", "google");
 const ttsVoice = () => getPref("ttsVoice", "f");
 const useGoogleTts = () => ttsEngine() !== "browser" && !TTS_BROKEN;
 const GTTS = { el: null, gen: 0, mem: new Map(), inflight: new Map() };
+// 목소리를 바꾸며 캐시 이름을 올렸으니 예전 캐시는 지움(폰 저장 공간)
+if ("caches" in window) ["talk-tts-v1", "talk-tts-v2"].forEach((n) => caches.delete(n).catch(() => {}));
 
 function ttsHash(s) {
   let h = 2166136261;
@@ -654,7 +655,7 @@ function fetchTtsUrl(text, voice = ttsVoice(), ttsLang = "") {
   const cachePath = `/talk-tts/${effLang}/${vKey}/${h}-${clean.length}`;
   const p = (async () => {
     try {
-      const cache = "caches" in window ? await caches.open("talk-tts-v2").catch(() => null) : null;
+      const cache = "caches" in window ? await caches.open("talk-tts-v3").catch(() => null) : null;
       const hit = cache && (await cache.match(cachePath));
       if (hit) {
         const blob = await hit.blob();
@@ -1055,7 +1056,7 @@ function openSettingsModal() {
       } }, "마이크 기록 복사")),
     el("div", { class: "level-desc" }, "말하다 잠깐 쉬어도 마이크를 끊지 않고 계속 들어요. 같은 말이 두 번씩 찍히면 끄고, 「마이크 기록 복사」로 기록을 보내 주세요."),
     el("div", { class: "h" }, "음성 엔진 (전체 앱 적용)"),
-    el("div", { class: "chips" }, [["google", "✨ Google 원어민 (Neural2)"], ["browser", "브라우저 기본 음성"]].map(([k, t]) => el("button", { class: "chip" + (ttsEngine() === k ? " on" : ""), onclick: () => {
+    el("div", { class: "chips" }, [["google", "✨ Google 원어민 (Chirp 3 HD)"], ["browser", "브라우저 기본 음성"]].map(([k, t]) => el("button", { class: "chip" + (ttsEngine() === k ? " on" : ""), onclick: () => {
       setPref("ttsEngine", k);
       if (k === "google") { TTS_BROKEN = false; TTS_WARNED = false; LA.failed = null; }
       openSettingsModal();
@@ -1063,7 +1064,14 @@ function openSettingsModal() {
     } }, t))),
     ...(ttsEngine() !== "browser" ? [
       el("div", { class: "h" }, "원어민 목소리"),
-      el("div", { class: "chips" }, TTS_VOICES.map(([k, t]) => el("button", { class: "chip" + (ttsVoice() === k ? " on" : ""), onclick: () => {
+      // 영어는 억양부터 고르고, 그 억양의 여2·남2 를 보여 줌
+      ...(LANG === "en" ? [el("div", { class: "chips" }, TTS_ACCENTS.map(([a, t]) => el("button", { class: "chip" + (ttsVoice() !== "random" && accentOf(ttsVoice()) === a ? " on" : ""), onclick: () => {
+        const k = a === "us" ? "f" : a + "_f";
+        setPref("ttsVoice", k); TTS_BROKEN = false; TTS_WARNED = false; LA.failed = null;
+        openSettingsModal();
+        speak("Hello! Let's practice together today.", { voice: k });
+      } }, t)))] : []),
+      el("div", { class: "chips" }, TTS_VOICES.filter(([k]) => LANG !== "en" || k === "random" || accentOf(k) === (ttsVoice() === "random" ? "us" : accentOf(ttsVoice()))).map(([k, t]) => el("button", { class: "chip" + (ttsVoice() === k ? " on" : ""), onclick: () => {
         setPref("ttsVoice", k); TTS_BROKEN = false; TTS_WARNED = false; LA.failed = null;
         openSettingsModal();
         const sampleVoice = k === "random" ? TTS_VOICE_POOL[Math.floor(Math.random() * TTS_VOICE_POOL.length)] : k;
@@ -1071,7 +1079,7 @@ function openSettingsModal() {
       } }, t))),
       el("div", { class: "level-desc" }, TTS_BROKEN
         ? "현재 서버에서 Google 음성을 불러올 수 없어 브라우저 음성으로 자동 전환된 상태예요. 위 버튼을 다시 눌러 재시도할 수 있어요."
-        : "🎲 랜덤을 고르면 문장·수업마다 여러 원어민 목소리" + (LANG === "en" ? "(미국·영국·호주)" : "(남·녀 6명)") + "가 번갈아 나오며, 한 번 들은 문장은 기기에 캐시되어 즉시 재생돼요."),
+        : "🎲 랜덤을 고르면 문장·수업마다 여러 원어민 목소리" + (LANG === "en" ? "(미국·영국·인도·호주 16명)" : "(남·녀 4명)") + "가 번갈아 나오며, 한 번 들은 문장은 기기에 캐시되어 즉시 재생돼요."),
     ] : [
       el("div", { class: "h" }, "브라우저 목소리"),
       el("div", { class: "voice-row", style: "margin-top:0" }, sel),
