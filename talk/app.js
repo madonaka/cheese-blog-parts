@@ -606,10 +606,10 @@ const TTS_VOICES = LANG === "en" ? [
   ["au_f", "여성 1 · 느긋함"], ["au_f2", "여성 2 · 따뜻함"], ["au_m", "남성 1 · 생기 있음"], ["au_m2", "남성 2 · 친근함"],
 ] : [
   ["random", "🎲 랜덤 (남·녀 4명)"],
-  ["f", "여성 1 · 부드러움"],
+  ["f", "여성 1 · 산뜻함"],
   ["f2", "여성 2 · 따뜻함"],
   ["m", "남성 1 · 편한 말투"],
-  ["m2", "남성 2 · 친근함"],
+  ["m2", "남성 2 · 경쾌함"],
 ];
 const TTS_VOICE_POOL = TTS_VOICES.map(([k]) => k).filter((k) => k !== "random");
 const ttsEngine = () => getPref("ttsEngine", "google");
@@ -617,7 +617,7 @@ const ttsVoice = () => getPref("ttsVoice", "f");
 const useGoogleTts = () => ttsEngine() !== "browser" && !TTS_BROKEN;
 const GTTS = { el: null, gen: 0, mem: new Map(), inflight: new Map() };
 // 목소리를 바꾸며 캐시 이름을 올렸으니 예전 캐시는 지움(폰 저장 공간)
-if ("caches" in window) ["talk-tts-v1", "talk-tts-v2"].forEach((n) => caches.delete(n).catch(() => {}));
+if ("caches" in window) ["talk-tts-v1", "talk-tts-v2", "talk-tts-v3"].forEach((n) => caches.delete(n).catch(() => {}));
 
 function ttsHash(s) {
   let h = 2166136261;
@@ -655,7 +655,7 @@ function fetchTtsUrl(text, voice = ttsVoice(), ttsLang = "") {
   const cachePath = `/talk-tts/${effLang}/${vKey}/${h}-${clean.length}`;
   const p = (async () => {
     try {
-      const cache = "caches" in window ? await caches.open("talk-tts-v3").catch(() => null) : null;
+      const cache = "caches" in window ? await caches.open("talk-tts-v4").catch(() => null) : null;
       const hit = cache && (await cache.match(cachePath));
       if (hit) {
         const blob = await hit.blob();
