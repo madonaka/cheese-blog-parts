@@ -1877,7 +1877,9 @@ function judgeSpeechRaw(target, said, reading = "", base = 75) {
     }
     const pct = Math.round(((hitT.filter(Boolean).length + hitH.filter(Boolean).length) / (t.length + h.length)) * 100);
     const m = runsOf(hitT), x = runsOf(hitH);
-    const allow = t.length <= 12 ? 1 : t.length <= 30 ? 2 : 3;
+    // 봐주는 곳 수: 30자까지는 예전 그대로, 그보다 길면 12자마다 한 곳(40자 4 · 60자 5 · 84자 7). 예전엔 아무리 길어도 3이라 긴 문장은 인식 오차만으로 거의 늘 틀렸음(12/10, 150)
+    // 두 글자 이상 이어서 빠지면(m.max) · 조사가 다르면 틀린 것은 길이와 상관없이 그대로
+    const allow = t.length <= 12 ? 1 : t.length <= 30 ? 2 : Math.ceil(t.length / 12);
     const ok = !particle && pct >= base && m.max < 2 && x.max < 3 && m.n <= allow && x.n <= allow + 1;
     // 빠진 덩어리를 보여 줄 글
     let gap = "", cur = "";
@@ -1887,6 +1889,114 @@ function judgeSpeechRaw(target, said, reading = "", base = 75) {
     if (!best || (r.ok && !best.ok) || (r.ok === best.ok && r.pct > best.pct)) best = r;
   }
   return best || { ok: false, pct: 0, why: "" };
+}
+
+// ---------- 긴 문장 토막 연습 (일본어, 12/10 사용자 요청, 150) ----------
+// 긴 문장을 통째로 말하고 통째로 채점하면 매번 뒤쪽에서 무너지고 어디서 막혔는지 모른 채 처음부터 다시 하게 됨.
+// 그래서 통째로 말해서 틀리면 → 이음 자리에서 2~3토막으로 나눠 토막마다 듣고 · 말하고 · 그 토막만 채점(틀린 토막만 다시) → 마지막에 통째로 이어 말하기.
+// 문장은 고치지 않고 나누기만 함. 읽기 기준 25자 이하이거나 나눌 자리가 마땅치 않으면 토막 없이 예전 그대로
+const CHUNK_MIN_LEN = 25, CHUNK_PART_MIN = 6;
+const CHUNK_CONJ_RE = /(ので|けれども|けれど|けど|のに|たら|ながら|ように|ために|うちに)(?![、。！？]|$)/g;
+function splitJaChunks(target, reading = "") {
+  if (LANG !== "ja") return null;
+  const s = String(target || "").trim();
+  if ([...normJaStr(reading || s)].length <= CHUNK_MIN_LEN) return null;
+  const len = (a, b) => [...normJaStr(s.slice(a, b))].length;
+  const cand = new Set();
+  for (let i = 0; i < s.length; i++) if ("、，,".includes(s[i])) cand.add(i + 1);
+  for (const m of s.matchAll(CHUNK_CONJ_RE)) cand.add(m.index + m[1].length);
+  const cuts = [...cand].filter((c) => len(0, c) >= CHUNK_PART_MIN && len(c, s.length) >= CHUNK_PART_MIN).sort((a, b) => a - b);
+  if (!cuts.length) return null;
+  const total = len(0, s.length);
+  // 토막 길이가 고르게: 가장 긴 토막이 가장 짧은 경우를 고름. 45자 넘으면 세 토막도 봄
+  let best = null;
+  const tryCuts = (cs) => {
+    const edges = [0, ...cs, s.length];
+    const ls = edges.slice(1).map((e, k) => len(edges[k], e));
+    if (ls.some((l) => l < CHUNK_PART_MIN)) return;
+    const score = Math.max(...ls);
+    if (!best || score < best.score) best = { cs, score };
+  };
+  for (const a of cuts) tryCuts([a]);
+  if (total > 45) for (const a of cuts) for (const b of cuts) if (b > a) tryCuts([a, b]);
+  if (!best) return null;
+  const edges = [0, ...best.cs, s.length];
+  const parts = edges.slice(1).map((e, k) => s.slice(edges[k], e).trim()).filter(Boolean);
+  return parts.length >= 2 ? parts : null;
+}
+// 토막의 읽는 법: 문장 전체의 읽는 법에서 한자 낱말 → 읽기 짝을 뽑아 토막에 적용(못 뽑으면 "" 로 두고 글자끼리 견줌)
+function chunkReadings(target, reading, parts) {
+  const map = reading ? extractKanjiReadings(target, reading) : [];
+  return parts.map((p) => (map.length ? applyReadings(p, map) : ""));
+}
+// 통째로 말한 것에서 토막마다 몇 글자가 들렸나 → 0.85 아래인 토막이 「흔들린 토막」
+function wobblyChunks(target, reading, parts, said) {
+  if (!said) return parts.map((_, k) => k);
+  const map = reading ? extractKanjiReadings(target, reading) : [];
+  const cover = (conv) => {
+    const segs = parts.map((p) => [...conv(p)]);
+    const t = segs.flat(), h = [...conv(said)];
+    if (!t.length) return null;
+    const hit = lcsSeq(t, h);
+    let at = 0;
+    return segs.map((sg) => { const n = sg.length; const c = n ? hit.slice(at, at + n).filter(Boolean).length / n : 1; at += n; return c; });
+  };
+  const a = cover(normJaStr), b = map.length ? cover((x) => applyReadings(x, map)) : null;
+  return parts.map((_, k) => Math.max(a?.[k] ?? 0, b?.[k] ?? 0)).map((c, k) => (c < 0.85 ? k : -1)).filter((k) => k >= 0);
+}
+// host 안에서 토막 연습을 돌림. pre = 카드 위에 그대로 둘 것(머리 줄 등). 끝나면 onFinish({ ok, said, wobbly })
+// base = 통째로 이어 말할 때의 통과 기준(부르는 곳의 기준 그대로)
+function chunkPractice(host, { target, reading = "", ko = "", parts, pre = [], base = 75, onFinish }) {
+  const rds = chunkReadings(target, reading, parts);
+  const done = parts.map(() => false);
+  let i = 0, again = false;
+  const strip = () => el("div", { class: "chunk-strip" }, parts.map((p, k) => el("span", { class: "chunk-pill" + (done[k] ? " ok" : k === i ? " on" : ""), lang: LANG }, (done[k] ? "✓ " : "") + p)));
+  const stop = () => { stopSpeak(); if (rec) { try { rec.abort(); } catch {} } };
+  const showChunk = () => {
+    const p = parts[i], rd = rds[i];
+    put(host, pre, strip(), speakDrillCard({
+      target: p, reading: rd, ko: "", // 한국어 뜻은 문장 전체의 뜻이라 토막 밑에 두면 어긋남(마지막 이어 말하기에서 보임)
+      stageLabel: `✂️ 나눠 말하기 ${i + 1} / ${parts.length}`,
+      maskMode: "open", limit: 0, cleanStage: true,
+      autoPlayAudio: !again, autoMic: again, quietStop: 2600,
+      passCheck: (t) => judgeSpeech(p, t, rd, 72).ok,
+      onDone: (said) => {
+        const j = judgeSpeech(p, said, rd, 72);
+        if (j.ok) {
+          done[i] = true; i++; again = false; passFx({ vol: 0.08 });
+          setTimeout(() => { if (host.isConnected) (i < parts.length ? showChunk() : showFull()); }, 450);
+          return;
+        }
+        speak(p);
+        put(host, pre, strip(), speakResultCard({
+          ok: false, label: j.why || "이 토막만 다시 해 봐요", target: p, keepBadge: true,
+          main: said ? pronDiff(p, said, rd).node : el("div", { class: "spk-stage", lang: LANG }, p),
+          heard: said ? "내 말: " + said : "",
+          onRetry: () => { stop(); again = true; showChunk(); },
+          onNext: () => { stop(); i++; again = false; i < parts.length ? showChunk() : showFull(); },
+          nextTitle: "다음 토막",
+        }));
+      },
+    }));
+  };
+  const showFull = () => {
+    put(host, pre, strip(), speakDrillCard({
+      target, reading, ko,
+      stageLabel: "🔗 이어서 통째로",
+      maskMode: "open", limit: 0, cleanStage: true, autoPlayAudio: true, quietStop: 2600,
+      passCheck: (t) => judgeSpeech(target, t, reading, base).ok,
+      onDone: (said) => {
+        const j = judgeSpeech(target, said, reading, base);
+        onFinish?.({ ok: j.ok, said, why: j.why, wobbly: j.ok ? [] : wobblyChunks(target, reading, parts, said) });
+      },
+    }));
+  };
+  showChunk();
+}
+// 토막 연습 뒤 결과 줄: 흔들린 토막을 짚어 줌
+function chunkWobbleNote(parts, wobbly) {
+  if (!wobbly?.length) return null;
+  return el("div", { class: "chunk-strip" }, parts.map((p, k) => el("span", { class: "chunk-pill" + (wobbly.includes(k) ? " bad" : " ok"), lang: LANG }, p)));
 }
 
 // 발음 확인: 모범 문장과 내가 말한 것(음성 인식)을 맞춰 들린 곳은 초록, 안 들린 곳은 빨강
@@ -5820,7 +5930,31 @@ function stepCourseBlitz(body) {
         const slow = el("button", { class: "tool" }, "🐢 천천히"); slow.onclick = () => speak(it.ja, { slow: true, btn: slow });
         const goNext = () => { stopSpeak(); stopMyAudio(); if (rec) { try { rec.abort(); } catch {} } B.i++; saveCR(); renderCourse(); };
         const nextBtn = el("button", { class: ok ? "primary" : "secondary", onclick: goNext }, B.i + 1 < total ? "다음 문장 ▶" : "결과 보기");
-        const retryBtn = el("button", { class: ok ? "secondary" : "primary", onclick: () => { stopSpeak(); stopMyAudio(); if (rec) { try { rec.abort(); } catch {} } renderCourse(); } }, "↺ 다시 말하기");
+        // 긴 일본어 문장을 틀리면 「다시 말하기」가 토막 연습으로(통째로 → 틀리면 토막 → 마지막에 통째로 이어 말하기, 150)
+        const parts = !ok ? splitJaChunks(it.ja, it.reading || "") : null;
+        const runChunks = () => {
+          stopSpeak(); stopMyAudio(); if (rec) { try { rec.abort(); } catch {} }
+          body.className = "step-fill-body";
+          chunkPractice(body, {
+            target: it.ja, reading: it.reading || "", ko: it.ko, parts, pre: [head, modeBar], base: 75,
+            onFinish: (r) => {
+              if (r.ok) { addSpokenCount(1); passFx({ vol: 0.12 }); }
+              const sent = el("div");
+              mountKaraoke(sent, it.ja, { reading: it.reading || "", keys: patKeys, maskMode: "open" }).revealAll(r.ok);
+              put(body, head, modeBar, speakResultCard({
+                ok: r.ok, label: r.ok ? "✓ 이어서 통과" : (r.why || "흔들린 토막을 다시 해 봐요"), target: it.ja, keepBadge: true,
+                main: r.ok || !r.said ? sent : el("div", {}, chunkWobbleNote(parts, r.wobbly), pronDiff(it.ja, r.said, it.reading || "").node),
+                notes: el("div", { class: "spkc-res-ko" }, it.ko),
+                heard: r.ok ? "" : r.said ? "내 말: " + r.said : "",
+                onNext: goNext, onRetry: runChunks,
+                nextTitle: B.i + 1 < total ? "다음 문장" : "결과 보기",
+              }));
+            },
+          });
+        };
+        const retryBtn = parts
+          ? el("button", { class: "primary", onclick: runChunks }, "✂️ 나눠서 다시")
+          : el("button", { class: ok ? "secondary" : "primary", onclick: () => { stopSpeak(); stopMyAudio(); if (rec) { try { rec.abort(); } catch {} } renderCourse(); } }, "↺ 다시 말하기");
 
         // 틀리면: 모범 소리가 나오고 「다시 말하기」(가리고 다시)가 큰 단추. 틀린 문장은 20문장 끝에 한 번 더 나옴.
         // 예전의 「2번 따라 말하기」 상자는 같은 일을 세 겹으로 시켜서 없앰(사용자 지적 12/3).
@@ -8678,13 +8812,37 @@ function rvResult(root, head, x, r) {
   const chip = el("div", { class: "rv-chip-slot" }, x.useEx && x.m
     ? el("div", { class: "vb-word-chip" }, el("span", { class: "vbw-tag" }, "오늘의 말"), el("b", {}, x.w), el("span", { class: "vbw-m" }, x.m))
     : null);
+  // 긴 일본어 문장을 통째로 말해서 틀리면 🎤(다시 말하기)가 토막 연습으로(150). 이 카드는 두 장 뒤에 다시 나오고, 그때는 다시 통째로 먼저
+  const koLine = x.useEx ? (x.exKo || "") : (x.m || "");
+  const parts = !r.ok && r.said ? splitJaChunks(r.target, rRd) : null;
+  const runChunks = () => {
+    clearVocabAutoTimer(); stopSpeak(); stopMyAudio();
+    chunkPractice(root, {
+      target: r.target, reading: rRd, ko: koLine, parts, pre: [head, chip], base: 72,
+      onFinish: (q) => {
+        if (q.ok) passFx({ vol: 0.1 });
+        const s2 = el("div");
+        mountKaraoke(s2, r.target, { reading: rRd, keys: x.useEx ? [x.w] : [], maskMode: "open" }).revealAll(q.ok);
+        const c2 = speakResultCard({
+          ok: q.ok, label: q.ok ? "✓ 이어서 통과 · 뒤에서 한 번 더 나와요" : (q.why || "흔들린 토막을 다시 해 봐요"), target: r.target, keepBadge: true,
+          main: q.ok || !q.said ? s2 : el("div", {}, chunkWobbleNote(parts, q.wobbly), pronDiff(r.target, q.said, rRd).node),
+          notes: koLine ? el("div", { class: "spkc-res-ko" }, koLine) : null,
+          heard: q.ok ? "" : q.said ? "내 말: " + q.said : "",
+          onNext: () => r.go(r.idx + 1), onRetry: runChunks, onTouch: clearVocabAutoTimer,
+          nextTitle: last ? "끝내기" : "다음",
+        });
+        c2.classList.add("spkc-fixed");
+        put(root, head, chip, c2);
+      },
+    });
+  };
   const card = speakResultCard({
     ok: r.ok, label, target: r.target, keepBadge: true,
     main: r.ok || !r.said ? sent : pronDiff(r.target, r.said, rRd).node,
     notes: x.useEx ? (x.exKo ? el("div", { class: "spkc-res-ko" }, x.exKo) : null) : (x.m ? el("div", { class: "spkc-res-ko" }, x.m) : null),
-    heard: r.ok ? "" : r.said ? "내 말: " + r.said : "듣고 나서 🎤를 눌러 따라 말해 보세요",
+    heard: r.ok ? "" : r.said ? "내 말: " + r.said + (parts ? " · 🎤를 누르면 나눠서 연습해요" : "") : "듣고 나서 🎤를 눌러 따라 말해 보세요",
     onNext: () => r.go(r.idx + 1),
-    onRetry: () => { clearVocabAutoTimer(); stopSpeak(); VS.retry = true; renderWeak(); },
+    onRetry: parts ? runChunks : () => { clearVocabAutoTimer(); stopSpeak(); VS.retry = true; renderWeak(); },
     misLink: misB || luckyB,
     onTouch: clearVocabAutoTimer,
     nextTitle: last ? "끝내기" : "다음",
