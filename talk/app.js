@@ -2551,6 +2551,7 @@ async function endLesson(silent = false) {
     const r = await api("/api/session/end", { method: "POST", body: "{}" });
     S = { ...S, ...r.state };
     renderTop();
+    if (r.report?.vocabAdded > 0) RV_AT = 0;
     if (!silent && r.report) showReport(r.report);
     if (!silent && CR?.inTalk) { CR.inTalk = false; if (stepsOf()[CR.step]?.[0] === "talk") { CR.score += Math.min(100, r.report?.total || 0); CR.step++; } saveCR(); switchView("course"); }
     else if (!silent) openTalkHome(); // 끝내면 회화 홈으로(다음 장면을 바로 고를 수 있게)
@@ -2584,7 +2585,9 @@ function showReport(r, readonly = false) {
     el("ul", { class: "mlist" }, r.missions.map((m) => el("li", { class: m.done ? "ok" : "" }, m.text))),
     r.suggestLevelUp ? el("div", { class: "levelup" }, el("b", {}, "승급 시험 통과! "), `이 단계에서 3번 연속 A 이상이에요. ${r.level + 1}단계로 올려 볼까요?`,
       el("button", { class: "primary", style: "margin-top:10px", onclick: () => { setLevel(r.level + 1); closeModal(); toast(`${r.level + 1}단계로 올렸어요`, "gold"); } }, `${r.level + 1}단계로 올리기`)) : null,
-    (r.fixes?.length || r.ups?.length) && !readonly ? el("button", { class: "primary", style: "margin:6px 0 4px", onclick: () => fixDrill(r) }, `✏️ 이번 대화 다시 말하기 연습 (${(r.fixes?.length || 0) + (r.ups?.length || 0)}문제)`) : null,
+    (r.fixes?.length || r.ups?.length || r.circs?.length) && !readonly ? el("button", { class: "primary", style: "margin:6px 0 4px", onclick: () => fixDrill(r) }, `✏️ 이번 대화 다시 말하기 연습 (${(r.fixes?.length || 0) + (r.ups?.length || 0) + (r.circs?.length || 0)}문제)`) : null,
+    r.vocabAdded > 0 ? el("div", { class: "note good", style: "margin-top:6px" }, `📒 이번 대화 교정 문장·표현 ${r.vocabAdded}개가 복습함에 자동 담겼어요 (내일부터 간격 복습)`) : null,
+    r.vocabSaved?.length ? el("div", { class: "taglist", style: "margin-top:4px" }, r.vocabSaved.map((x) => el("span", { class: "tag" }, x))) : null,
     r.graduated?.length ? [el("div", { class: "h" }, "🎓 졸업한 약점"), el("div", { class: "taglist" }, r.graduated.map((x) => el("span", { class: "tag" }, x)))] : null,
     r.advanced?.length ? [el("div", { class: "h" }, "잘 쓴 표현"), el("div", { class: "taglist" }, r.advanced.map((x) => el("span", { class: "tag" }, x)))] : null,
     r.newWeak?.length ? [el("div", { class: "h" }, `약점 노트에 새로 담김 ${r.newWeak.length}개 (다음 수업에 다시 나와요)`), el("div", { class: "taglist" }, r.newWeak.map((x) => el("span", { class: "tag" }, x)))] : null,
@@ -2602,6 +2605,7 @@ function fixDrill(r) {
   const items = [
     ...(r.fixes || []).map((x) => ({ prompt: x.meant_ko || `이 말을 바르게: ${x.said}`, sub: `내가 한 말: ${x.said}`, model: x.natural, reading: x.reading || "", why: x.why })),
     ...(r.ups || []).map((x) => ({ prompt: `「${x.plain}」 대신 더 나은 말로 (${x.meaning_ko})`, sub: "한 단계 위 표현으로 바꿔 말하기", model: x.better, reading: x.reading || "", why: "" })),
+    ...(r.circs || []).map((x) => ({ prompt: `「${x.said}」 대신 딱 맞는 말로 (${x.meaning_ko})`, sub: "돌려 말한 표현을 한 단어로", model: x.word, reading: x.reading || "", why: "" })),
   ];
   const D = { i: 0, ok: 0, retry: false, first: {} };
   const sheet = $("#sheet");
