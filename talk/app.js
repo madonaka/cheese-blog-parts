@@ -5874,7 +5874,8 @@ const patChip = (gloss, inline = false) => {
 // 한 수업에서 같은 뜻으로 함께 배우는 짝 문형(〜わけではない / 〜とは限らない = 꼭 ~인 건 아니다)은 한국어만 보고는 어느 쪽인지 알 수 없어서,
 // 다른 쪽으로 말하면 뜻은 맞는데 틀린 것으로 나옴 → 그런 문장에는 어느 문형으로 말할지를 알려 줌. 그 밖에는 한국어에 문형 뜻이 안 보일 때만 「문형 뜻」
 function patCue(ja, ko, own) {
-  if (!own?.pattern || !own.pattern_ko) return null;
+  // 영어에는 붙이지 않음(161): 영어 문형의 뜻은 「~해요 / ~가 아니에요」「나는 ~해요」처럼 여러 뜻을 늘어놓은 것이라 어느 틀로 말할지 가려 주지 못하고 자리만 차지했음
+  if (LANG !== "ja" || !own?.pattern || !own.pattern_ko) return null;
   const pi = patOf(ja, [own], true);
   if (!pi) return null;
   const forms = String(own.pattern).split("/").map((x) => x.trim()).filter(Boolean);
@@ -5995,7 +5996,7 @@ function stepDrills(body, key) {
       return;
     }
     const headOf = (extra) => el("div", { class: "h" }, `주간 시험 ${n + 1} / ${list.length}${extra}`);
-    const pi = d.pat_ko ? null : patOf(d.ja, weekPlans());
+    const pi = d.pat_ko || LANG !== "ja" ? null : patOf(d.ja, weekPlans());
     const cue = d.pat_ko ? patCue(d.ja, d.ko, { pattern: d.pat, pattern_ko: d.pat_ko }) : pi && !koHasCue(d.ko, pi.ko) ? { tag: "문형 뜻", text: pi.ko } : null;
     put(body, headOf(` · ${TEST_SEC}초 안에 말하면 +3`),
       answerCard({ prompt: d.ko, sub: cue ? `${cue.tag} · ${cue.text}` : "", limit: TEST_SEC, big: true, expect: d.ja, expectReading: d.reading || "", autoMic: true, quietStop: TEST_QUIET_MS, onDone: (said, sec) => {
@@ -6292,7 +6293,8 @@ function coldItems(items) {
 // 사용자 지적(12/12): 발음에만 치중하고 「어느 때에 어느 문형을 쓰는지」 감각을 기르는 연습이 없다. 못 받으면(예전 서버 · 오류) 한국어만 보고 말하기 그대로
 function fetchSits() {
   const B = CR?.blitz;
-  if (!B || CR.study || LANG !== "ja") return;
+  // 영어도 켬(161, 사용자 12/13: 「영어도 같은 문제가 발생하지 않게」). 156 때는 일본어에만 넣었음
+  if (!B || CR.study) return;
   const cold = B.items.filter((x) => x.cold && !x.sit_ko);
   if (!cold.length) return;
   const day = CR.day, key = CR.key;
@@ -6311,7 +6313,8 @@ function fetchSits() {
 }
 // 상황 문제에서 문형을 맞게 골랐나: 그 문장의 문형 줄기가 내 말에 들어 있으면 맞은 것(낱말이 조금 달라도). 줄기를 못 뽑는 문형은 여기서 판정하지 않음
 function sitPatOk(it, said) {
-  if (!it?.sit_ko || !said) return false;
+  // 영어는 문형이 「It's」「I don't」 같은 말머리라, 그것만 맞았다고 통과시키면 내용이 틀려도 맞은 것이 됨 → 모범 답과 다르면 그 상황에서 통하는 말인지 물어봄(sitAltBox)
+  if (LANG !== "ja" || !it?.sit_ko || !said) return false;
   const own = it.patForm ? { pattern: it.patForm, pattern_ko: it.patKo } : it.old ? { pattern: it.pat, pattern_ko: it.pat_ko } : CR?.plan;
   const A = own?.pattern ? patOf(it.ja, [{ pattern: own.pattern, pattern_ko: own.pattern_ko || "-" }]) : null;
   return !!(A?.stem && patNorm(said).includes(A.stem));
@@ -6701,6 +6704,8 @@ function stepCourseBlitz(body) {
       koEl.textContent = it.sit_ko;
       koEl.classList.add("is-sit");
       if (it.say_ko) koEl.after(el("div", { class: "spkc-sit-say" }, el("b", {}, "말할 내용"), el("span", {}, it.say_ko)));
+      // 영어 순서 줄(「나는 → 없어요 → 시간이」)은 한국어 문장을 그대로 알려 주는 셈이라 상황 문제에서는 가림(정답 쪽에는 그대로 나옴)
+      z.querySelector(".spkc-blind-box .spkc-ord")?.remove();
     }
   } else if (it.cold && B.mode === "main") {
     const own = it.old ? { pattern: it.pat, pattern_ko: it.pat_ko } : CR.plan;
