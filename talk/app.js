@@ -5906,6 +5906,7 @@ function patDayOf(ja, max = CR?.day || 0) {
 
 const TEST_SEC = 7;          // 빨리 말한 덤(+3)의 기준. 문제가 뜬 때부터 잼(마이크가 저절로 켜지므로 읽는 시간이 들어감. 예전에는 마이크를 누른 때부터 5초)
 const TEST_QUIET_MS = 2500;  // 이만큼 새로 들린 말이 없으면 말이 끝난 것으로 봄
+let CR_FW_ASKED = "";        // 예전 방식 시험을 다시 만들 수 있는지 이번에 물어본 회차(반:회차). 저장하지 않음: 서버를 고친 뒤 앱을 다시 열면 또 물어보게
 let CR_TEST_AUTO = false;    // 시험 안에서 넘어온 화면에서만 마이크를 저절로 켬. 목록에서 들어왔거나 새로 고친 직후에는 「시험 시작」 화면부터
 function stepDrills(body, key) {
   if (key !== "test") return stepCourseBlitz(body);
@@ -5919,6 +5920,27 @@ function stepDrills(body, key) {
     const n = CR.i, d = list[n];
     if (!auto) {
       if (rec) { try { rec.abort(); } catch {} }
+      // 예전 방식으로 만든 시험(서버가 새로 지은 문장이라 수업에 안 나온 낱말이 섞임)이 남아 있으면, 시작하기 전에 이번 주에 말해 본 문장으로 다시 만듦(159).
+      // 사용자 지적(12/12): 「주간 시험에 배우지도 않은 단어가 엄청 나온다. 지식이 없으면 말할 수가 없다」. 154에서는 「시험 다시 보기」를 눌렀을 때만 다시 만들어서,
+      // 서버를 고친 뒤에도 처음 한 번은 예전 시험을 또 봐야 했음. 예전 서버(fromWeekOk 없음)면 그대로 둠. 앱을 연 동안 회차마다 한 번만 물어봄
+      if (!CR.pkg.fromWeek && !n && !(CR.answers || []).length && CR_FW_ASKED !== `${CR.key}:${CR.day}`) {
+        CR_FW_ASKED = `${CR.key}:${CR.day}`;
+        const day = CR.day, run = CR;
+        put(body, el("div", { class: "card" }, thinkingEl("시험을 준비하는 중")));
+        (async () => {
+          try {
+            let r = await api("/api/course/package", { method: "POST", body: JSON.stringify({ n: day }) });
+            if (r.fromWeekOk && !r.pkg?.fromWeek) {
+              if (CR === run && currentView === "course") put(body, el("div", { class: "card" }, thinkingEl("이번 주에 말해 본 문장으로 시험을 다시 만드는 중 (20초쯤)")));
+              r = await api("/api/course/package", { method: "POST", body: JSON.stringify({ n: day, regen: true }) });
+            }
+            if (CR !== run) return;
+            if (r.pkg?.fromWeek) { CR = { key: S.course.key, day, step: 0, score: 0, pkg: r.pkg, review: r.review, plan: r.plan, i: 0, answers: [], graded: null, sv: 3 }; saveCR(); }
+          } catch {}
+          if (CR && CR.day === day && currentView === "course") renderCourse();
+        })();
+        return;
+      }
       put(body, el("div", { class: "card", style: "text-align:center;padding:22px 16px" },
         el("div", { style: "font-size:34px;line-height:1" }, "📝"),
         el("b", { style: "display:block;font-size:18px;margin:8px 0 10px" }, `주간 시험 · ${list.length}문제`),
