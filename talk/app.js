@@ -5881,6 +5881,24 @@ function patMixNote(target, said, own = null) {
   return B ? `문형이 달라요. 이 문장은 ${A.form}(${A.ko}), 방금 말한 것은 ${B.form}(${B.ko})예요.` : "";
 }
 
+// 문형 장부(157): 문형 문장을 맞혔는지 틀렸는지 서버에 적어 둠. 틀린 문형은 두 번 이어 맞힐 때까지 다음 수업 마무리에 먼저 나옴.
+// 사용자 지적(12/12): 「그날은 그 문형만 하고 다음 날은 다른 문형, 일주일 뒤 복습하면 다 틀리고 또 새 문형」. 예전 서버면 조용히 실패(false)
+function patLog(items) {
+  const list = (items || []).filter((x) => x && x.d > 0).map((x) => ({ d: x.d, ok: !!x.ok }));
+  if (!list.length || !S?.course) return Promise.resolve(false);
+  return api("/api/course/patlog", { method: "POST", body: JSON.stringify({ items: list }) }).then((r) => !!r.ok).catch(() => false);
+}
+// 문장이 어느 회차의 문형인지(시험 문제에 회차가 안 적혀 있을 때). 못 찾으면 0
+function patDayOf(ja, max = CR?.day || 0) {
+  const t = patNorm(ja);
+  let best = 0, len = 0;
+  for (const p of S?.course?.plan || []) {
+    if (!p || p.test || !p.pattern || p.n > max) continue;
+    for (const f of String(p.pattern).split("/")) for (const st of patStems(f.trim())) if (t.includes(st) && st.length >= len) { best = p.n; len = st.length; }
+  }
+  return best;
+}
+
 const TEST_SEC = 7;          // 빨리 말한 덤(+3)의 기준. 문제가 뜬 때부터 잼(마이크가 저절로 켜지므로 읽는 시간이 들어감. 예전에는 마이크를 누른 때부터 5초)
 const TEST_QUIET_MS = 2500;  // 이만큼 새로 들린 말이 없으면 말이 끝난 것으로 봄
 let CR_TEST_AUTO = false;    // 시험 안에서 넘어온 화면에서만 마이크를 저절로 켬. 목록에서 들어왔거나 새로 고친 직후에는 「시험 시작」 화면부터
@@ -6237,15 +6255,15 @@ function sitPatOk(it, said) {
 }
 // 상황 문제를 모범 답과 다르게 말했을 때: 그 말도 이 상황에서 통하는지 물어봄(비슷한 표현 판정을 그대로 씀. 상황을 「말할 내용」 자리에 넘김).
 // 한 상황에 문형이 둘 다 맞는 때가 있어서(〜ざるを得ない 와 〜ないわけにはいかない) 문형 이름만으로 틀렸다고 하지 않음
-function sitAltBox(it, said, onOk) {
+function sitAltBox(it, said, onOk, onBad) {
   const box = el("div", { class: "sit-alt" }, thinkingEl("이 상황에서 통하는 말인지 보는 중"));
   api("/api/speak/alt", { method: "POST", body: JSON.stringify({ target: it.ja, said, ko: `상황: ${it.sit_ko}${it.say_ko ? ` / 말할 내용: ${it.say_ko}` : ""}`.slice(0, 200) }) })
     .then((r) => {
       const good = r.verdict === "ok_alt" || r.verdict === "same";
       put(box, el("div", { class: "alt-v " + (good ? "mid" : "bad") }, good ? "△ 이 상황에서는 그 말도 통해요" : "✗ 이 상황에는 맞지 않아요"), r.note_ko ? el("div", { class: "note" }, r.note_ko) : null);
-      if (good) onOk?.();
+      (good ? onOk : onBad)?.();
     })
-    .catch(() => box.remove());
+    .catch(() => { box.remove(); onBad?.(); });
   return box;
 }
 function stepCourseBlitz(body) {
@@ -6476,6 +6494,7 @@ function stepCourseBlitz(body) {
         const patPass = !jg.ok && sitMain && sitPatOk(it, said);
         if (patPass) jg.why = "";
         const ok = jg.ok || patPass;
+        let patWait = 0;
         if (ok) addSpokenCount(1);
         if (!B.scored.includes(B.i)) {
           B.scored.push(B.i);
@@ -6488,6 +6507,12 @@ function stepCourseBlitz(body) {
             (B.missedMap ||= {})[B.i] = said || "";
           }
           saveCR();
+          // 문형 장부: 마무리 문장의 첫 결과를 적음. 상황 문제를 다르게 말한 경우는 그 말도 통하는지 본 뒤에 적음(아래 sitAltBox)
+          if (it.cold && B.mode === "main") {
+            const pd = it.old ? it.d || 0 : CR.day;
+            if (sitMain && !ok && said) patWait = pd;
+            else patLog([{ d: pd, ok }]);
+          }
         }
         const doneSent = el("div");
         if (ok) {
@@ -6548,6 +6573,7 @@ function stepCourseBlitz(body) {
             jg.why ? el("div", { class: "note blitz-why", style: "text-align:center;color:#b91c1c;font-weight:700;margin-bottom:6px" }, jg.why) : null,
             patPass ? el("div", { class: "note good", style: "text-align:center;margin-bottom:6px" }, "문형을 맞게 골랐어요. 나머지는 모범 문장과 견줘 보세요.") : null,
             sitMain && !ok && said ? sitAltBox(it, said, () => {
+              if (patWait) patLog([{ d: patWait, ok: true }]);
               if (!B.wrong.includes(B.i)) return;
               B.wrong = B.wrong.filter((x) => x !== B.i); B.passed++; B.streak++; if (B.streak > B.bestStreak) B.bestStreak = B.streak;
               if (B.missedMap) delete B.missedMap[B.i];
@@ -6557,7 +6583,7 @@ function stepCourseBlitz(body) {
               const why = body.querySelector(".blitz-res .blitz-why");
               if (why) { why.style.color = ""; why.style.fontWeight = ""; }
               body.querySelector(".blitz-res-scroll")?.classList.add("is-ok");
-            }) : null,
+            }, () => { if (patWait) patLog([{ d: patWait, ok: false }]); }) : null,
             ok && !patPass ? el("div", { class: "spk-stage", style: "min-height:0;padding:0" }, doneSent) : diff.node,
             LANG === "ja" && it.reading ? el("div", { class: "spk-reading" }, it.reading) : null,
             el("div", { class: "spk-hint-row" }, el("span", { class: "spk-hint-tag" }, "Hint"), el("span", {}, it.ko)),
@@ -6635,6 +6661,12 @@ async function gradeNow(body, items) {
     if (r.results.some((x) => x.verdict === "ok")) passFx();
     r.results.forEach((x, i) => addScore(x.verdict === "ok" ? 10 : x.verdict === "awkward" ? 5 : 0) || ((CR.answers[i]?.sec ?? 99) <= TEST_SEC && x.verdict !== "wrong" ? addScore(3) : 0));
     saveCR();
+    // 주간 시험: 문제마다 어느 문형이 맞고 틀렸는지 장부에 적음(틀린 문형이 다음 수업 마무리에 다시 나오게)
+    if (CR.pkg.test) {
+      const run = CR;
+      patLog(items.map((it, i) => ({ d: (CR.pkg.drills || [])[i]?.d || patDayOf(it.expected), ok: r.results[i]?.verdict === "ok" })))
+        .then((done) => { if (done && CR === run) { CR.patLogged = true; saveCR(); if (currentView === "course" && CR.graded && !CR.redo) renderCourse(); } });
+    }
     renderCourse();
   } catch (e) { put(body, el("div", { class: "err-msg" }, e.message), el("button", { class: "primary", onclick: () => gradeNow(body, items) }, "다시 채점")); }
 }
@@ -6654,6 +6686,7 @@ function showGraded(body, items, isTest) {
   put(body,
     el("div", { class: "card" }, el("div", { class: "report-top" }, el("div", { class: `stamp txt ${pct >= 90 ? "g-S" : pct >= 70 ? "g-A" : "g-C"}` }, `${pct}`),
       el("div", {}, el("div", { class: "big" }, `${pct}점`), el("div", { class: "sub" }, isTest ? (pass ? "통과! 다음 주가 열려요." : "70점이 안 돼서 통과 못 했어요. 틀린 문장을 다시 말해 보고 재도전!") : "틀린 문장은 약점 노트에 담았어요.")))),
+    isTest && CR.patLogged && wrongIdx.length ? el("div", { class: "note tip", style: "margin:0 0 8px" }, "틀린 문형은 다음 수업부터 마무리에 다시 나와요. 두 번 이어 맞히면 빠져요.") : null,
     left.length ? el("button", { class: "primary", onclick: () => { CR.redo = { q: [...left], i: 0, tries: {}, done: redone }; saveCR(); renderCourse(); } }, `🔁 틀린 문장 ${left.length}개 다시 말하기`) : wrongIdx.length ? el("div", { class: "note good", style: "margin-bottom:10px" }, "틀린 문장을 모두 다시 말해 맞혔어요 👏") : null,
     items.map((it, i) => {
       const x = g[i] || {};
@@ -6866,7 +6899,7 @@ function stepEnDayReview(body, list) {
       const ok = okOf(said);
       if (ok) { passFx(); addSpokenCount(1); }
       CR.tries[idx] = tries + 1;
-      if (!tries) { CR.answers[idx] = { said, sec, ok }; if (ok) addScore(5 + (sec <= 3 ? 3 : 0)); }
+      if (!tries) { CR.answers[idx] = { said, sec, ok }; if (ok) addScore(5 + (sec <= 3 ? 3 : 0)); if (w.pat && w.d) patLog([{ d: w.d, ok }]); }
       else if (ok) { (CR.answers[idx] ||= { said, sec, ok: false }).fixed = true; addScore(3); }
       const willRetry = !ok && tries + 1 < 3;
       if (willRetry) CR.queue.push(idx); // 틀리면 끝에 한 번 더
