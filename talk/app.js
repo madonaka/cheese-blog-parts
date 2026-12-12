@@ -3879,6 +3879,17 @@ function setLessonCoachMood(mood, anim = "") {
 }
 
 // ---------- 한 페이지 요약 노트 모달 (브런치 Pain Point 해결: 학원 프린트물처럼 한눈에 복습) ----------
+// 그 회차의 핵심 문장(160): 사슬마다 한 문장(마무리에 나온 문장)과 문형 수업의 「확인」 문장. 수업 복습 · 복습함 · 주간 시험이 이 문장들을 냄
+function coreOfPkg(pkg) {
+  const out = [];
+  for (const ch of pkg?.chains?.chains || []) {
+    const x = Number.isInteger(ch.core) ? ch.steps?.[ch.core] : null;
+    if (x?.en && x.ko) out.push({ ja: x.en, ko: x.ko, reading: jaRd(x.reading) });
+  }
+  const c = pkg?.lecture?.lesson?.check;
+  if (out.length && c?.en && c.ko && !out.some((x) => x.ja === c.en)) out.push({ ja: c.en, ko: c.ko, reading: jaRd(c.reading) });
+  return out;
+}
 function openDaySummaryModal(pkg, dayNum) {
   if (!pkg) return;
   const sheet = $("#sheet");
@@ -3894,6 +3905,7 @@ function openDaySummaryModal(pkg, dayNum) {
       el("div", { class: "sr-btns" }, sp, starBtn({ text: main, reading, meaning_ko: sub || "", kind })));
   };
   const pat = pkg.pattern || {};
+  const core = pkg.test ? [] : coreOfPkg(pkg);
   put(sheet,
     el("div", { class: "sheet-head" },
       el("h2", {}, `📄 ${dayNum}회차 한 페이지 요약 노트`),
@@ -3905,6 +3917,10 @@ function openDaySummaryModal(pkg, dayNum) {
       pat.meaning_ko ? el("div", { style: "font-size:13.5px;font-weight:700;color:var(--brand);margin:2px 0 6px" }, pat.meaning_ko) : null,
       pat.explain_ko ? el("div", { class: "note", style: "margin-bottom:8px" }, pat.explain_ko) : null,
       ...(pat.examples || []).map((x) => row(x.ja, x.ko, x.reading || "", "sentence"))) : null,
+    core.length ? el("div", { class: "sum-sec" },
+      el("h4", {}, `핵심 문장 (${core.length})`),
+      el("div", { class: "note", style: "margin-bottom:6px" }, "수업 마무리에서 한국어만 보고 말한 문장이에요. 복습과 주간 시험에 이 문장들이 나와요."),
+      ...core.map((x) => row(x.ja, x.ko, x.reading || "", "sentence"))) : null,
     (pkg.expressions || []).length ? el("div", { class: "sum-sec" },
       el("h4", {}, `2. 핵심 표현 (${pkg.expressions.length})`),
       ...pkg.expressions.map((e) => row(e.ja, `${e.meaning_ko}${e.example_ja ? ` · 예) ${e.example_ja}` : ""}`, e.reading || "", "word"))) : null,
@@ -4925,7 +4941,8 @@ function stepEnLesson(body) {
     guide: k === 0 ? "짧은 문장부터. 듣고 나서 🎤를 누르면 가려져요." : x.add ? (JA ? `${askOf(x.add)}에 해당하는 일본어를 빈칸에 넣어 길게 말해 보세요.` : `${askOf(x.add)}에 해당하는 영어를 앞 문장 뒤에 붙여 말해 보세요.`) : "더 길게 말해 보세요.",
     en: x.en, reading: x.reading, ko: x.ko, mode: k > 0 && x.add ? "cloze" : "open", blank: k > 0 ? x.add || "" : "", keys: x.add ? [x.add] : [], rung: k, why: x.why_ko || "" }));
   if (L.mistake) screens.push({ kind: "say", tag: "자주 틀리는 곳", guide: "바른 문장을 눈에 담으세요. 🎤를 누르면 가려져요.", en: L.mistake.right, reading: L.mistake.reading, ko: "", mode: "open", wrong: L.mistake });
-  if (L.check) screens.push({ kind: "say", tag: "확인", guide: `이번엔 ${LNAME} 없이, 한국어만 보고 말해 보세요.`, en: L.check.en, reading: L.check.reading, ko: L.check.ko, mode: "blind" });
+  const checkCue = L.check ? patCue(L.check.en, L.check.ko, CR.plan) : null;
+  if (L.check) screens.push({ kind: "say", tag: "확인", guide: `이번엔 ${LNAME} 없이, 한국어만 보고 말해 보세요.${checkCue?.tag === "문형" ? ` 문형은 ${checkCue.text} 쪽이에요.` : ""}`, en: L.check.en, reading: L.check.reading, ko: L.check.ko, mode: "blind" });
   if (L.quiz) screens.push({ kind: "quiz", tag: "시험 문제", guide: "빈칸에 들어갈 말을 고르세요. 시험에는 이런 꼴로 나와요.", q: L.quiz });
   if (L.listen) screens.push({ kind: "quiz", tag: "듣기 시험", guide: "질문을 듣고 알맞은 대답을 고르세요.", q: L.listen, listen: true });
   screens.push({ kind: "done" });
@@ -5847,10 +5864,24 @@ function koHasCue(ko, gloss) {
   core = core.replace(/다$/, "").replace(/\s/g, "");
   return core.length >= 3 && String(ko || "").replace(/\s/g, "").includes(core);
 }
+// gloss: 글(문형 뜻) 또는 patCue 가 준 { tag, text }
 const patChip = (gloss, inline = false) => {
-  const chip = el("div", { class: "vb-word-chip" + (inline ? " pat-chip" : "") }, el("span", { class: "vbw-tag" }, "문형 뜻"), el("b", {}, gloss));
+  const cue = typeof gloss === "string" ? { tag: "문형 뜻", text: gloss } : gloss;
+  const chip = el("div", { class: "vb-word-chip" + (inline ? " pat-chip" : "") }, el("span", { class: "vbw-tag" }, cue.tag), el("b", cue.tag === "문형" ? { lang: LANG } : {}, cue.text));
   return inline ? chip : el("div", { class: "spkc-top-slot" }, chip);
 };
+// 한국어만 보고 말하는 자리에 붙일 문형 안내(160): { tag, text } 또는 null. own = 그 문장이 속한 수업의 { pattern, pattern_ko }
+// 한 수업에서 같은 뜻으로 함께 배우는 짝 문형(〜わけではない / 〜とは限らない = 꼭 ~인 건 아니다)은 한국어만 보고는 어느 쪽인지 알 수 없어서,
+// 다른 쪽으로 말하면 뜻은 맞는데 틀린 것으로 나옴 → 그런 문장에는 어느 문형으로 말할지를 알려 줌. 그 밖에는 한국어에 문형 뜻이 안 보일 때만 「문형 뜻」
+function patCue(ja, ko, own) {
+  if (!own?.pattern || !own.pattern_ko) return null;
+  const pi = patOf(ja, [own], true);
+  if (!pi) return null;
+  const forms = String(own.pattern).split("/").map((x) => x.trim()).filter(Boolean);
+  const kos = String(own.pattern_ko).split("/").map(patGloss).filter(Boolean);
+  if (LANG === "ja" && forms.length > 1 && kos.length !== forms.length && pi.stem) return { tag: "문형", text: pi.form };
+  return koHasCue(ko, pi.ko) ? null : { tag: "문형 뜻", text: pi.ko };
+}
 // 이번 주 수업의 문형(주간 시험에서 씀)
 function weekPlans(day = CR?.day || 0) {
   const co = S?.course;
@@ -5884,7 +5915,8 @@ function patMixNote(target, said, own = null, all = false) {
 // 문형 장부(157): 문형 문장을 맞혔는지 틀렸는지 서버에 적어 둠. 틀린 문형은 두 번 이어 맞힐 때까지 다음 수업 마무리에 먼저 나옴.
 // 사용자 지적(12/12): 「그날은 그 문형만 하고 다음 날은 다른 문형, 일주일 뒤 복습하면 다 틀리고 또 새 문형」. 예전 서버면 조용히 실패(false)
 function patLog(items) {
-  const list = (items || []).filter((x) => x && x.d > 0).map((x) => ({ d: x.d, ok: !!x.ok }));
+  // ja(160): 어느 문장이었는지. 틀린 문장이 다음 날부터 그 문형의 문장 가운데 먼저 나오게
+  const list = (items || []).filter((x) => x && x.d > 0).map((x) => ({ d: x.d, ok: !!x.ok, ja: String(x.ja || "").slice(0, 200) }));
   if (!list.length || !S?.course) return Promise.resolve(false);
   return api("/api/course/patlog", { method: "POST", body: JSON.stringify({ items: list }) }).then((r) => !!r.ok).catch(() => false);
 }
@@ -5923,7 +5955,7 @@ function stepDrills(body, key) {
       // 예전 방식으로 만든 시험(서버가 새로 지은 문장이라 수업에 안 나온 낱말이 섞임)이 남아 있으면, 시작하기 전에 이번 주에 말해 본 문장으로 다시 만듦(159).
       // 사용자 지적(12/12): 「주간 시험에 배우지도 않은 단어가 엄청 나온다. 지식이 없으면 말할 수가 없다」. 154에서는 「시험 다시 보기」를 눌렀을 때만 다시 만들어서,
       // 서버를 고친 뒤에도 처음 한 번은 예전 시험을 또 봐야 했음. 예전 서버(fromWeekOk 없음)면 그대로 둠. 앱을 연 동안 회차마다 한 번만 물어봄
-      if (!CR.pkg.fromWeek && !n && !(CR.answers || []).length && CR_FW_ASKED !== `${CR.key}:${CR.day}`) {
+      if (!CR.pkg.fromWeek && !CR.fwNo && !n && !(CR.answers || []).length && CR_FW_ASKED !== `${CR.key}:${CR.day}`) {
         CR_FW_ASKED = `${CR.key}:${CR.day}`;
         const day = CR.day, run = CR;
         put(body, el("div", { class: "card" }, thinkingEl("시험을 준비하는 중")));
@@ -5936,6 +5968,7 @@ function stepDrills(body, key) {
             }
             if (CR !== run) return;
             if (r.pkg?.fromWeek) { CR = { key: S.course.key, day, step: 0, score: 0, pkg: r.pkg, review: r.review, plan: r.plan, i: 0, answers: [], graded: null, sv: 3 }; saveCR(); }
+            else if (r.fromWeekOk) { CR.fwNo = true; saveCR(); } // 서버가 방법은 아는데 이번 주에 말한 문장이 모자람: 또 시키지 않음(시킬 때마다 20초씩 새로 지음)
           } catch {}
           if (CR && CR.day === day && currentView === "course") renderCourse();
         })();
@@ -5962,9 +5995,10 @@ function stepDrills(body, key) {
       return;
     }
     const headOf = (extra) => el("div", { class: "h" }, `주간 시험 ${n + 1} / ${list.length}${extra}`);
-    const pi = d.pat_ko ? patOf(d.ja, [{ pattern: d.pat, pattern_ko: d.pat_ko }], true) : patOf(d.ja, weekPlans());
+    const pi = d.pat_ko ? null : patOf(d.ja, weekPlans());
+    const cue = d.pat_ko ? patCue(d.ja, d.ko, { pattern: d.pat, pattern_ko: d.pat_ko }) : pi && !koHasCue(d.ko, pi.ko) ? { tag: "문형 뜻", text: pi.ko } : null;
     put(body, headOf(` · ${TEST_SEC}초 안에 말하면 +3`),
-      answerCard({ prompt: d.ko, sub: pi && !koHasCue(d.ko, pi.ko) ? `문형 뜻 · ${pi.ko}` : "", limit: TEST_SEC, big: true, expect: d.ja, expectReading: d.reading || "", autoMic: true, quietStop: TEST_QUIET_MS, onDone: (said, sec) => {
+      answerCard({ prompt: d.ko, sub: cue ? `${cue.tag} · ${cue.text}` : "", limit: TEST_SEC, big: true, expect: d.ja, expectReading: d.reading || "", autoMic: true, quietStop: TEST_QUIET_MS, onDone: (said, sec) => {
         // 바로 판정(모범과 같은지). 뜻이 통하는 다른 표현은 끝에 AI 채점이 따로 인정해 줌
         const okNow = judgeSpeech(d.ja, said, d.reading || "").ok;
         CR.answers[n] = { said, sec, ok: okNow };
@@ -6217,11 +6251,13 @@ function chainItems(chains) {
       }
       steps.push(x);
     }
+    // 핵심 문장(160): 서버가 알려 준 자리. 마무리 · 수업 복습 · 복습함 · 주간 시험이 이 문장을 같이 씀
+    const coreEn = Number.isInteger(ch.core) ? String(ch.steps?.[ch.core]?.en || "") : "";
     steps.forEach((x, si) => items.push({
       ja: x.en, ko: x.ko, reading: jaRd(x.reading), tag: ch.scene_ko || "", ord: x.ord || "",
       stage: si === 0 ? "open" : "blind", // 바탕 문장은 보고(가리고) 말하고, 그다음부터는 앞 문장만 보고 바꿔 말함
       chain: ci + 1, chainN: chains.length, stepNo: si + 1, stepN: steps.length,
-      prev: si > 0 ? steps[si - 1].en : "", change: x.change_ko || "", kind: x.kind || "",
+      prev: si > 0 ? steps[si - 1].en : "", change: x.change_ko || "", kind: x.kind || "", core: !!coreEn && si > 0 && x.en === coreEn,
     }));
   });
   return items;
@@ -6238,7 +6274,7 @@ function coldItems(items) {
     // 가운데 문장(보고 말한 바탕 문장과 방금 말한 마지막 문장은 피함). 너무 길면 한 칸 앞 문장
     let k = Math.min(steps.length - 1, Math.max(1, Math.floor(steps.length / 2)));
     while (k > 1 && len(steps[k]) > 24) k--;
-    picks.push(steps[k]);
+    picks.push(steps.find((x) => x.core) || steps[k]);
   }
   // 앞 수업의 문형 문장(복습 목록의 pat 항목)을 사이사이에 섞음(155): 문장마다 「어느 문형으로 말할지」를 골라야 비슷한 문형이 갈림.
   // 여기서 쓴 문장은 복습 단계에서 또 나오지 않게 복습 목록에서 뺌(CR.patRev 에 따로 둠: 이 단계를 다시 시작해도 다시 섞이게)
@@ -6538,7 +6574,7 @@ function stepCourseBlitz(body) {
           if (it.cold && B.mode === "main") {
             const pd = it.old ? it.d || 0 : CR.day;
             if (sitMain && !ok && said) patWait = pd;
-            else patLog([{ d: pd, ok }]);
+            else patLog([{ d: pd, ok, ja: it.ja }]);
           }
         }
         const doneSent = el("div");
@@ -6600,7 +6636,7 @@ function stepCourseBlitz(body) {
             jg.why ? el("div", { class: "note blitz-why", style: "text-align:center;color:#b91c1c;font-weight:700;margin-bottom:6px" }, jg.why) : null,
             patPass ? el("div", { class: "note good", style: "text-align:center;margin-bottom:6px" }, "문형을 맞게 골랐어요. 나머지는 모범 문장과 견줘 보세요.") : null,
             sitMain && !ok && said ? sitAltBox(it, said, () => {
-              if (patWait) patLog([{ d: patWait, ok: true }]);
+              if (patWait) patLog([{ d: patWait, ok: true, ja: it.ja }]);
               if (!B.wrong.includes(B.i)) return;
               B.wrong = B.wrong.filter((x) => x !== B.i); B.passed++; B.streak++; if (B.streak > B.bestStreak) B.bestStreak = B.streak;
               if (B.missedMap) delete B.missedMap[B.i];
@@ -6610,7 +6646,7 @@ function stepCourseBlitz(body) {
               const why = body.querySelector(".blitz-res .blitz-why");
               if (why) { why.style.color = ""; why.style.fontWeight = ""; }
               body.querySelector(".blitz-res-scroll")?.classList.add("is-ok");
-            }, () => { if (patWait) patLog([{ d: patWait, ok: false }]); }) : null,
+            }, () => { if (patWait) patLog([{ d: patWait, ok: false, ja: it.ja }]); }) : null,
             ok && !patPass ? el("div", { class: "spk-stage", style: "min-height:0;padding:0" }, doneSent) : diff.node,
             LANG === "ja" && it.reading ? el("div", { class: "spk-reading" }, it.reading) : null,
             el("div", { class: "spk-hint-row" }, el("span", { class: "spk-hint-tag" }, "Hint"), el("span", {}, it.ko)),
@@ -6666,11 +6702,12 @@ function stepCourseBlitz(body) {
       koEl.classList.add("is-sit");
       if (it.say_ko) koEl.after(el("div", { class: "spkc-sit-say" }, el("b", {}, "말할 내용"), el("span", {}, it.say_ko)));
     }
-  } else if (it.cold && B.mode === "main" && B.items.some((x) => x.old)) {
+  } else if (it.cold && B.mode === "main") {
     const own = it.old ? { pattern: it.pat, pattern_ko: it.pat_ko } : CR.plan;
-    const pi = own?.pattern_ko ? patOf(it.ja, [own], true) : null;
+    const cue = patCue(it.ja, it.ko, own);
+    // 문형 뜻은 앞 수업 문형이 섞여 있을 때만(오늘 문형뿐이면 다 같은 뜻). 짝 문형 가운데 어느 쪽인지는 늘 알려 줌
     // 한국어 문장 바로 위(단계 이름표 아래)에 둠: 카드 맨 위에 두면 문장과 멀어서 눈에 안 들어옴
-    if (pi && !koHasCue(it.ko, pi.ko)) body.querySelector(".spkc-card .spkc-prompt-zone .spkc-badge")?.after(patChip(pi.ko, true));
+    if (cue && (cue.tag === "문형" || B.items.some((x) => x.old))) body.querySelector(".spkc-card .spkc-prompt-zone .spkc-badge")?.after(patChip(cue, true));
   }
   // 사슬의 2번째 문장부터: 카드 맨 위에 앞 문장과 「무엇을 바꿀지」를 보여 줌(영어 답은 가려져 있음)
   if (inChain && it.stepNo > 1) {
@@ -6691,7 +6728,7 @@ async function gradeNow(body, items) {
     // 주간 시험: 문제마다 어느 문형이 맞고 틀렸는지 장부에 적음(틀린 문형이 다음 수업 마무리에 다시 나오게)
     if (CR.pkg.test) {
       const run = CR;
-      patLog(items.map((it, i) => ({ d: (CR.pkg.drills || [])[i]?.d || patDayOf(it.expected), ok: r.results[i]?.verdict === "ok" })))
+      patLog(items.map((it, i) => ({ d: (CR.pkg.drills || [])[i]?.d || patDayOf(it.expected), ok: r.results[i]?.verdict === "ok", ja: it.expected })))
         .then((done) => { if (done && CR === run) { CR.patLogged = true; saveCR(); if (currentView === "course" && CR.graded && !CR.redo) renderCourse(); } });
     }
     renderCourse();
@@ -6727,7 +6764,7 @@ function showGraded(body, items, isTest) {
           // 예전 방식으로 만든 시험(새로 지은 문장)은 이번 주에 말해 본 문장으로 다시 만들어서 봄(154). 못 만들면 같은 문제로 다시.
           // 서버가 그렇게 낼 줄 알 때만(fromWeekOk) 다시 만들라고 함: 모르는 서버에 시키면 또 새로 지은 문장이 나옴
           const day = CR.day;
-          if (!CR.pkg.fromWeek) {
+          if (!CR.pkg.fromWeek && !CR.fwNo) {
             put(body, el("div", { class: "card" }, thinkingEl("시험을 준비하는 중")));
             try {
               let r = await api("/api/course/package", { method: "POST", body: JSON.stringify({ n: day }) });
@@ -6741,6 +6778,7 @@ function showGraded(body, items, isTest) {
                 saveCR(); renderCourse();
                 return;
               }
+              if (r.fromWeekOk) CR.fwNo = true;
             } catch (e) { if (!CR || CR.day !== day) return; }
           }
           CR.i = 0; CR.answers = []; CR.graded = null; CR.redo = null; CR.tfix = null; CR.tfixed = null; CR_TEST_AUTO = true; saveCR(); renderCourse();
@@ -6926,7 +6964,7 @@ function stepEnDayReview(body, list) {
       const ok = okOf(said);
       if (ok) { passFx(); addSpokenCount(1); }
       CR.tries[idx] = tries + 1;
-      if (!tries) { CR.answers[idx] = { said, sec, ok }; if (ok) addScore(5 + (sec <= 3 ? 3 : 0)); if (w.pat && w.d) patLog([{ d: w.d, ok }]); if (w.weakId) weakRvLog(w.weakId, ok); }
+      if (!tries) { CR.answers[idx] = { said, sec, ok }; if (ok) addScore(5 + (sec <= 3 ? 3 : 0)); if (w.pat && w.d) patLog([{ d: w.d, ok, ja: w.ja }]); if (w.weakId) weakRvLog(w.weakId, ok); }
       else if (ok) { (CR.answers[idx] ||= { said, sec, ok: false }).fixed = true; addScore(3); }
       const willRetry = !ok && tries + 1 < 3;
       if (willRetry) CR.queue.push(idx); // 틀리면 끝에 한 번 더
@@ -6998,7 +7036,7 @@ function stepEnDayReview(body, list) {
       put(body, head, guide, resCard, nav);
     },
   });
-  if (w.pat && w.pat_ko && !retry) { const pi = patOf(w.ja, [{ pattern: w.pat, pattern_ko: w.pat_ko }], true); if (pi && !koHasCue(w.meaning_ko, pi.ko)) micCard.querySelector(".spkc-prompt-zone .spkc-blind-box")?.before(patChip(pi.ko, true)); }
+  if (w.pat && w.pat_ko && !retry) { const cue = patCue(w.ja, w.meaning_ko, { pattern: w.pat, pattern_ko: w.pat_ko }); if (cue) micCard.querySelector(".spkc-prompt-zone .spkc-blind-box")?.before(patChip(cue, true)); }
   if (useCloze && !retry) micCard.querySelector(".spkc-prompt-zone")?.prepend(el("div", { class: "spkc-top-slot" }, el("div", { class: "vb-word-chip" }, el("span", { class: "vbw-tag" }, "빈칸의 뜻"), el("b", {}, w.meaning_ko))));
   put(body, head, guide, micCard, nav);
 }
@@ -9175,7 +9213,7 @@ function rvCommit(x) {
   const o = VS.out?.[x.id];
   if (!o || VS.sent?.[x.id]) return;
   VS.sent[x.id] = true;
-  if (x.pat) { const d = x.d, ok = !!o.ok; RV_CHAIN = RV_CHAIN.then(() => patLog([{ d, ok }])); return; } // 배운 문형 문장은 문형 장부에(낱말 간격과 따로)
+  if (x.pat) { const d = x.d, ok = !!o.ok, ja = x.w; RV_CHAIN = RV_CHAIN.then(() => patLog([{ d, ok, ja }])); return; } // 배운 문형 문장은 문형 장부에(낱말 간격과 따로)
   const body = JSON.stringify({ id: x.id, ok: !!o.ok });
   RV_CHAIN = RV_CHAIN.then(() => api("/api/review/answer", { method: "POST", body })).then((r) => {
     if (r?.xp != null) { S.xp = r.xp; S.todayXp = r.todayXp; renderTop(); }
@@ -9188,7 +9226,7 @@ function rvMarkWrong(x) {
   if (!prev.ok) return;
   prev.ok = false;
   if (VS.passed > 0) VS.passed--;
-  if (VS.sent?.[x.id] && x.pat) { patLog([{ d: x.d, ok: false }]); return; }
+  if (VS.sent?.[x.id] && x.pat) { patLog([{ d: x.d, ok: false, ja: x.w }]); return; }
   if (VS.sent?.[x.id]) {
     const body = JSON.stringify({ id: x.id, ok: false, recheck: true });
     RV_CHAIN = RV_CHAIN.then(() => api("/api/review/answer", { method: "POST", body })).catch(() => {});
@@ -9519,8 +9557,8 @@ function reviewRun(root) {
       koEl.classList.add("is-sit");
       if (x.say_ko) koEl.after(el("div", { class: "spkc-sit-say" }, el("b", {}, "말할 내용"), el("span", {}, x.say_ko)));
     } else if (LANG === "ja" && x.patKo) {
-      const pi = patOf(x.w, [{ pattern: x.patForm, pattern_ko: x.patKo }], true);
-      if (pi && !koHasCue(x.m, pi.ko)) micCard.querySelector(".spkc-prompt-zone .spkc-blind-box")?.before(patChip(pi.ko, true));
+      const cue = patCue(x.w, x.m, { pattern: x.patForm, pattern_ko: x.patKo });
+      if (cue) micCard.querySelector(".spkc-prompt-zone .spkc-blind-box")?.before(patChip(cue, true));
     }
   }
   micCard.classList.add("spkc-fixed");
@@ -9620,7 +9658,7 @@ function rvResult(root, head, x, r) {
   const isLongSent = x.isLongSent || (!x.useEx && isLongSentenceCard(r.target, x.kind));
   const altPass = (text) => {
     rvUnrepeat(x);
-    if (!practice && VS.out[x.id] && !VS.out[x.id].ok) { VS.out[x.id].ok = true; VS.passed++; if (x.pat && VS.sent?.[x.id]) patLog([{ d: x.d, ok: true }]); }
+    if (!practice && VS.out[x.id] && !VS.out[x.id].ok) { VS.out[x.id].ok = true; VS.passed++; if (x.pat && VS.sent?.[x.id]) patLog([{ d: x.d, ok: true, ja: x.w }]); }
     addSpokenCount(1);
     passFx({ vol: 0.1 });
     if (card?.isConnected) {
