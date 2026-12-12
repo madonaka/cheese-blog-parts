@@ -1631,6 +1631,7 @@ function extractKanjiReadings(target, reading) {
     }
     ri = end;
   }
+  map.rd = r; // 문장 전체의 읽는 법(dictReadRuns 가 씀). sort 는 같은 배열을 돌려주므로 그대로 따라감
   return map.sort((a, b) => b[0].length - a[0].length);
 }
 // ── 같은 소리의 다른 한자 (121) ──
@@ -1824,8 +1825,54 @@ function jaNormalizePoliteEnd(s) {
   }
   return x;
 }
+// ── 가나가 섞인 낱말 ↔ 한자로만 적힌 낱말 (152, 사용자 지적 12/12) ──
+// 모범은 「友だち · 子ども · 大すき」처럼 가나를 섞어 적는데 음성 인식은 「友達 · 子供 · 大好き」로 적음. 소리는 같은데 「だち 부분이 다르게 들렸어요」로 틀렸다고 나왔음.
+// 인식된 한자 낱말(두 글자 이상)을 사전에서 찾아, 그 읽는 법이 모범의 읽는 법 안에 그대로 들어 있으면 그 소리로 바꿈. 모범에 그대로 있는 낱말은 건드리지 않음
+function dictReadRuns(x, map) {
+  const rd = map.rd;
+  if (!rd || !JA_PITCH.ready) return x;
+  const isKey = (w) => map.some(([k]) => k === w);
+  return x.replace(/([一-鿿㐀-䶿々]{2,})([ぁ-ん]{0,3})/g, (all, run, kana) => {
+    const K = [...run];
+    let out = "", i = 0;
+    while (i < K.length) {
+      let hit = null;
+      for (let n = K.length - i; n >= 2 && !hit; n--) {
+        const w = K.slice(i, i + n).join("");
+        if (isKey(w)) { hit = { n, s: w }; break; }
+        // 낱말 끝이면 뒤따르는 가나까지 붙여서도 찾아봄(大好 + き)
+        for (let t = i + n === K.length ? kana.length : 0; t >= 0 && !hit; t--) {
+          const suf = kana.slice(0, t);
+          for (const r of JA_PITCH.w2r.get(w + suf) || []) {
+            if (r.length > suf.length + 1 && r.endsWith(suf) && rd.includes(r)) { hit = { n, s: r.slice(0, r.length - suf.length) }; break; }
+          }
+        }
+      }
+      if (hit) { out += hit.s; i += hit.n; } else { out += K[i]; i++; }
+    }
+    return out + kana;
+  });
+}
+// 읽는 법을 모르는 문장에서 같은 일: 틈의 한자(達) 앞에 붙은 같은 한자(友)까지 한 낱말(友達 = ともだち)로 보고, 그 끝소리가 모범의 가나(だち)와 같은지 사전에서 확인
+function jaMixedWordMatch(h, j0, j, kanaArr) {
+  if (!JA_PITCH.ready) return false;
+  const isK = (c) => /[一-鿿㐀-䶿々]/.test(c);
+  let a = j0;
+  while (a > 0 && j0 - a < 3 && isK(h[a - 1])) a--;
+  const kana = kataToHira(kanaArr.join(""));
+  for (let st = a; st < j0; st++) {
+    const pre = h.slice(st, j0).join(""), word = pre + h.slice(j0, j).join("");
+    for (const r of JA_PITCH.w2r.get(word) || []) {
+      if (r.length <= kana.length || !r.endsWith(kana)) continue;
+      const pr = r.slice(0, r.length - kana.length);
+      if (JA_PITCH.wr.has(pre + "\t" + pr) || kanjiCanRead(pre, pr)) return true;
+    }
+  }
+  return false;
+}
 function applyReadings(s, map) {
   let x = normJaStr(s);
+  if (map.rd) x = dictReadRuns(x, map);
   for (const [k, v] of map) x = x.split(k).join(v);
   // 모범에 없는 한자 낱말이 남았으면: 모범의 한자 낱말과 같은 소리로 읽히는지 보고, 그러면 그 읽는 법으로 바꿈(海鮮 → かいせん)
   if (map.length) x = x.replace(KANJI_RUN_RE, (run) => {
@@ -1998,7 +2045,7 @@ function judgeSpeechRaw(target, said, reading = "", base = 75) {
         // 조사가 통째로 빠진 자리(部長が話します ↔ 部長話します): 한 글자 빠진 것은 봐주던 규칙 때문에 통과했음. 조사 연습이 되게 틀린 것으로 봄(사용자 요청 12/7, 124)
         else if (tg.length === 1 && !hg.length && (JA_PARTICLES.has(tg[0]) || "はへ".includes(tg[0]))) particle ||= `조사 「${tg[0]}」가 빠졌어요`;
         // 모범은 가나(ひといき·いただく)인데 인식이 한자(一息·1息·頂く)로 적은 자리: 실제 그 발음으로 읽히는 한자일 때만 일치 인정(だるい↔黙る 차단!)
-        else if (kanjiAware && tg.length && hg.length && hg.some(isKanji) && hg.every(isKanjiOrDigit) && !tg.some(isKanji) && jaKanjiMatchesKana(hg.join(""), tg.join(""), tail)) {
+        else if (kanjiAware && tg.length && hg.length && hg.some(isKanji) && hg.every(isKanjiOrDigit) && !tg.some(isKanji) && (jaKanjiMatchesKana(hg.join(""), tg.join(""), tail) || jaMixedWordMatch(h, j0, j, tg))) {
           for (let k = i0; k < i; k++) hitT[k] = true;
           for (let k = j0; k < j; k++) hitH[k] = true;
         }
@@ -2145,6 +2192,147 @@ function chunkPractice(host, { target, reading = "", ko = "", parts, pre = [], b
   };
   showChunk();
 }
+// ---------- 조금씩 늘려 말하기 (152, 사용자 요청 12/12) ----------
+// 주간 시험에서 틀리면 정답을 한 번 보여 주고 곧바로 문장 전체를 가린 채 말하게 했음. 처음 보는 문장이라 따라 하기만 벅차고 남는 것이 없었음.
+// 그래서 문장을 말마디 2~4묶음으로 나눠 앞에서부터 한 묶음씩 늘려 가며 보고 따라 말하고(友だちと → 友だちと映画を), 마지막에만 가리고 전체를 말함.
+// 나눌 자리가 없는 짧은 문장은 「보고 따라 말하기 → 가리고 말하기」 두 단계
+const GROW_EN_LEAD = new Set("to in on at for with from about and but or because so that when if after before than as into by until while".split(" "));
+const GROW_EN_HANG = new Set("a an the to of my your his her our their its this that these those is am are was were be very".split(" "));
+function growParts(target, reading = "") {
+  const s = String(target || "").trim();
+  const one = { groups: [s], cum: [s] };
+  if (!s) return one;
+  const pick = (cands, total, lenOf, minPart, score) => {
+    const want = total <= 6 ? 1 : total <= 10 ? 2 : total <= 22 ? 3 : 4;
+    for (let g = want; g >= 2; g--) {
+      let best = null;
+      const walk = (from, chosen) => {
+        if (chosen.length === g - 1) {
+          const edges = [0, ...chosen, s.length];
+          const ls = edges.slice(1).map((e, k) => lenOf(edges[k], e));
+          if (ls.some((l) => l < minPart)) return;
+          const sc = score(chosen, ls);
+          if (!best || sc < best.sc) best = { sc, edges };
+          return;
+        }
+        for (let k = from; k < cands.length; k++) walk(k + 1, [...chosen, cands[k]]);
+      };
+      walk(0, []);
+      if (best) return best.edges;
+    }
+    return null;
+  };
+  let edges = null;
+  if (LANG === "en") {
+    const wordsAt = [];
+    for (const m of s.matchAll(/\S+/g)) wordsAt.push({ i: m.index, w: m[0].toLowerCase().replace(/[^a-z']/g, "") });
+    if (wordsAt.length < 4) return one;
+    const cands = wordsAt.slice(1).map((x) => x.i);
+    const wAt = new Map(wordsAt.map((x, k) => [x.i, k]));
+    const cnt = (a, b) => wordsAt.filter((x) => x.i >= a && x.i < b).length;
+    const total = wordsAt.length <= 7 ? 10 : wordsAt.length <= 13 ? 22 : 30; // 4~7낱말 두 묶음, 8~13 세 묶음, 그보다 길면 네 묶음
+    edges = pick(cands, total, cnt, 2, (cs, ls) => Math.max(...ls) * 10 + cs.reduce((n, c) => {
+      const k = wAt.get(c);
+      const prev = wordsAt[k - 1].w; // 관사 · 전치사 · 접속사로 끝나는 묶음은 피함(to school by | bus)
+      return n + (GROW_EN_LEAD.has(wordsAt[k].w) ? -4 : 0) + (GROW_EN_HANG.has(prev) || GROW_EN_LEAD.has(prev) ? 12 : 0);
+    }, 0));
+  } else {
+    const isKj = (c) => /[一-鿿㐀-䶿々]/.test(c), isKt = (c) => /[ァ-ヶ]/.test(c), isAN = (c) => /[0-9０-９A-Za-zＡ-Ｚａ-ｚ]/.test(c);
+    const head = (c) => isKj(c) || isKt(c) || isAN(c); // 새 말마디가 시작되는 글자
+    const cand = new Set();
+    for (let i = 1; i < s.length; i++) {
+      const a = s[i - 1], b = s[i];
+      if ("、，,。！？!? 　".includes(b)) continue;
+      if ("、，,".includes(a) || a === "を") cand.add(i);
+      else if ("はがにでともへ".includes(a) && head(b)) cand.add(i);
+      else if (["から", "まで", "より"].includes(s.slice(i - 2, i)) && head(b)) cand.add(i);
+      else if ((isKj(a) && isKt(b)) || (isKt(a) && isKj(b))) cand.add(i);
+    }
+    // 히라가나로만 이어진 자리(これは|わたしの…)는 글자 모양으로 못 찾음: 브라우저의 낱말 나누기가 조사를 따로 떼어 주면 그 뒤도 자를 자리
+    try {
+      if (typeof Intl !== "undefined" && Intl.Segmenter) {
+        for (const g of new Intl.Segmenter("ja", { granularity: "word" }).segment(s)) {
+          const end = g.index + g.segment.length;
+          if (["は", "が", "を", "に", "で", "と", "も", "へ", "から", "まで", "より"].includes(g.segment) && g.index > 0 && end < s.length && !"、，,。！？!? 　".includes(s[end])) cand.add(end);
+        }
+      }
+    } catch {}
+    // 길이는 소리 기준에 가깝게: 한자 한 글자는 두 글자로 셈(私は = 3)
+    const lenOf = (a, b) => { const x = [...normJaStr(s.slice(a, b))]; return x.length + x.filter(isKj).length; };
+    const total = [...normJaStr(reading || s)].length;
+    const cands = [...cand].sort((a, b) => a - b);
+    // 묶음 길이가 고르게, 쉼표 자리를 먼저. 문장 끝에 두 글자(です)만 남는 일이 없게 묶음마다 세 글자 이상
+    edges = cands.length ? pick(cands, total, lenOf, 3, (cs, ls) => Math.max(...ls) - 4 * cs.filter((c) => "、，,".includes(s[c - 1])).length) : null;
+  }
+  if (!edges) return one;
+  const groups = edges.slice(1).map((e, k) => s.slice(edges[k], e).trim());
+  const cum = edges.slice(1).map((e) => s.slice(0, e).trim());
+  cum[cum.length - 1] = s;
+  return groups.every(Boolean) ? { groups, cum } : one;
+}
+// host 안에서 돌림. pre = 카드 위에 둘 것, post = 카드 아래에 둘 것. 끝나면 onFinish({ ok, said, why, retry }): retry() 는 문장을 보면서 전체를 한 번 더
+function growPractice(host, { target, reading = "", ko = "", pre = [], post = [], base = 75, onFinish }) {
+  const G = growParts(target, reading);
+  const n = G.groups.length;
+  // 앞부분의 읽는 법: 문장 전체의 읽는 법에서 그만큼을 잘라 씀(장음 표시가 살아 있게: こーひー). 맞아떨어지지 않으면 글자끼리 견주는 읽기 그대로
+  const rds = chunkReadings(target, reading, G.cum).map((norm) => {
+    if (!reading || !norm) return norm;
+    const R = [...reading], want = [...norm].length;
+    let k = 0, acc = "";
+    while (k < R.length && [...normJaStr(acc)].length < want) acc += R[k++];
+    while (k < R.length && R[k] === "ー") acc += R[k++];
+    return normJaStr(acc) === norm ? acc.trim() : norm;
+  });
+  const steps = n > 1 ? n : 2; // 나누지 못한 문장: 보고 따라 말하기 → 가리고 말하기
+  let i = 0, again = false;
+  const strip = (all) => (n > 1 ? el("div", { class: "chunk-strip" }, G.groups.map((p, k) => el("span", { class: "chunk-pill" + (all || k < i ? " ok" : k === i ? " on" : ""), lang: LANG }, p))) : null);
+  const stop = () => { stopSpeak(); if (rec) { try { rec.abort(); } catch {} } };
+  const showStep = () => {
+    if (i >= steps - 1) return showFull(false);
+    const p = n > 1 ? G.cum[i] : target, rd = n > 1 ? rds[i] : reading;
+    const fwd = () => { stop(); i++; again = false; showStep(); };
+    put(host, pre, strip(false), speakDrillCard({
+      target: p, reading: rd, ko: n > 1 ? "" : ko,
+      stageLabel: `보고 따라 말하기 ${i + 1} / ${steps}`,
+      maskMode: "open", limit: 0, cleanStage: true,
+      autoPlayAudio: !again, autoMic: again, quietStop: 2600,
+      passCheck: (t) => judgeSpeech(p, t, rd, 72).ok,
+      onDone: (said) => {
+        const j = judgeSpeech(p, said, rd, 72);
+        if (j.ok) {
+          i++; again = false; passFx({ vol: 0.08 });
+          setTimeout(() => { if (host.isConnected) showStep(); }, 450);
+          return;
+        }
+        speak(p);
+        put(host, pre, strip(false), speakResultCard({
+          ok: false, label: j.why || "여기까지만 다시 해 봐요", target: p, keepBadge: true,
+          main: said ? pronDiff(p, said, rd).node : el("div", { class: "spk-stage", lang: LANG }, p),
+          heard: said ? "내 말: " + said : "",
+          onRetry: () => { stop(); again = true; showStep(); },
+          onNext: fwd,
+          misLink: said ? el("button", { type: "button", class: "spkc-foot-link", onclick: () => { passFx({ vol: 0.08 }); fwd(); } }, "맞게 말했는데 잘못 들었어요") : null,
+          nextTitle: "다음 단계",
+        }), post);
+      },
+    }), post);
+  };
+  const showFull = (seeing) => {
+    i = steps - 1;
+    put(host, pre, strip(true), speakDrillCard({
+      target, reading, ko,
+      stageLabel: seeing ? "보면서 전체 문장 말하기" : `가리고 전체 문장 말하기 ${steps} / ${steps}`,
+      maskMode: "open", coverOnSpeak: !seeing, limit: 0, cleanStage: true,
+      autoPlayAudio: !seeing, autoMic: seeing, quietStop: 3000,
+      passCheck: (t) => judgeSpeech(target, t, reading, base).ok,
+      onDone: (said) => {
+        const j = judgeSpeech(target, said, reading, base);
+        onFinish?.({ ok: j.ok, said, why: j.why, retry: () => { stop(); showFull(true); } });
+      },
+    }), post);
+  };
+  showStep();
+}
 // 토막 연습 뒤 결과 줄: 흔들린 토막을 짚어 줌
 function chunkWobbleNote(parts, wobbly) {
   if (!wobbly?.length) return null;
@@ -2174,6 +2362,9 @@ function pronDiff(target, said, reading = "") {
   said = fixJaDictationPunct(said, target, reading);
   const cleanTarget = String(target || "").replace(/[\s、。，．・「」『』（）()！？!?…ー〜\-—'’",./]/g, "");
   const map = reading ? extractKanjiReadings(target, reading) : [];
+  // 견줄 때는 장음 표시(ー)를 빼지만, 보여 줄 때는 앞 글자에 붙여 돌려놓음(コヒ 로 보이던 것 → コーヒー, 152)
+  const longSrc = String(target || "").replace(/[\s、。，．・「」『』（）()！？!?…〜\-—'’",./]/g, "");
+  const withLong = (units) => { let at = 0; return units.map((u) => { let lab = u; at += u.length; while (longSrc[at] === "ー") { lab += "ー"; at++; } return lab; }); };
   // 한자 숫자 덩어리(十二, 二万五千 등)를 한 단위로 묶어 아라비아 숫자(12, 25000)와 정확히 대조
   const rawUnits = cleanTarget.match(/[0-9０-９〇零一二三四五六七八九十百千万億]+|./g) || [];
   const rawNormArrs = rawUnits.map((u) => [...normJaStr(u)]);
@@ -2207,11 +2398,13 @@ function pronDiff(target, said, reading = "") {
         off += arr.length;
         return arr.length ? sl.filter(Boolean).length / arr.length >= 0.7 : true;
       });
-      const node = el("div", { class: "pron", lang: "ja" }, chunks.map((c, i) => el("span", { class: chunkHit[i] ? "ok" : "miss" }, c)));
+      const labs = withLong(chunks);
+      const node = el("div", { class: "pron", lang: "ja" }, chunks.map((c, i) => el("span", { class: chunkHit[i] ? "ok" : "miss" }, labs[i])));
       return { pct: pctK, node, missed: chunks.filter((_, i) => !chunkHit[i]) };
     }
   }
-  const node = el("div", { class: "pron", lang: "ja" }, rawUnits.map((c, i) => el("span", { class: hitRaw[i] ? "ok" : "miss" }, c)));
+  const labsRaw = withLong(rawUnits);
+  const node = el("div", { class: "pron", lang: "ja" }, rawUnits.map((c, i) => el("span", { class: hitRaw[i] ? "ok" : "miss" }, labsRaw[i])));
   return { pct: pctRaw, node, missed: rawUnits.filter((_, i) => !hitRaw[i]) };
 }
 
@@ -5617,7 +5810,7 @@ function stepDrills(body, key) {
         el("div", { class: "note", style: "text-align:left;line-height:1.75" },
           el("div", {}, `· 한국어를 보고 ${LNAME}로 말해요. 마이크는 문제마다 저절로 켜져요.`),
           el("div", {}, "· 말을 멈추면 바로 채점하고, 맞히면 저절로 다음 문제로 넘어가요."),
-          el("div", {}, "· 틀리면 그 자리에서 정답을 보고 한 번 다시 말해요."),
+          el("div", {}, "· 틀리면 어디가 달랐는지 보여 줘요. 짧게 나눠 차례로 다시 말하거나, 잘못 들은 것이면 맞은 것으로 넘길 수 있어요."),
           el("div", {}, `· 점수는 처음 말한 답으로 매겨요. 70점부터 통과, ${TEST_SEC}초 안에 말하면 +3.`)),
         el("button", { class: "primary", style: "margin-top:14px", onclick: () => { CR_TEST_AUTO = true; renderCourse(); } }, n ? `${n + 1}번 문제부터 이어 하기 ▶` : "시험 시작 ▶")));
       return;
@@ -5625,10 +5818,11 @@ function stepDrills(body, key) {
     const headOf = (extra) => el("div", { class: "h" }, `주간 시험 ${n + 1} / ${list.length}${extra}`);
     put(body, headOf(` · ${TEST_SEC}초 안에 말하면 +3`),
       answerCard({ prompt: d.ko, limit: TEST_SEC, big: true, expect: d.ja, expectReading: d.reading || "", autoMic: true, quietStop: TEST_QUIET_MS, onDone: (said, sec) => {
-        CR.answers[n] = { said, sec };
-        CR.i = n + 1;
         // 바로 판정(모범과 같은지). 뜻이 통하는 다른 표현은 끝에 AI 채점이 따로 인정해 줌
-        if (!judgeSpeech(d.ja, said, d.reading || "").ok) { CR.tfix = { i: n }; saveCR(); renderCourse(); return; }
+        const okNow = judgeSpeech(d.ja, said, d.reading || "").ok;
+        CR.answers[n] = { said, sec, ok: okNow };
+        CR.i = n + 1;
+        if (!okNow) { CR.tfix = { i: n }; saveCR(); renderCourse(); return; }
         saveCR();
         passFx();
         const goNext = () => { clearTimeout(CR_LES_TIMER); CR_TEST_AUTO = true; renderCourse(); };
@@ -5646,68 +5840,86 @@ function stepDrills(body, key) {
       } }));
     return;
   }
-  gradeNow(body, list.map((d, i) => ({ kind: "ko2ja", prompt: d.ko, expected: d.ja, said: CR.answers[i]?.said || "" })));
+  // 그 자리에서 맞았거나 「맞게 말했는데 잘못 들었어요」로 넘긴 문제는 모범 답으로 보냄: 잘못 받아 적힌 글자 때문에 끝에서 또 틀리거나 약점 노트에 담기지 않게(152)
+  gradeNow(body, list.map((d, i) => { const a = CR.answers[i]; return { kind: "ko2ja", prompt: d.ko, expected: d.ja, said: a?.ok || a?.pass ? d.ja : a?.said || "" }; }));
 }
 
-// 주간 시험에서 틀린 문제: 그 자리에서 정답을 보고 듣고 → 🎤 를 누르면 가린 채 말하고 → 맞히면 저절로 다음 문제.
+// 주간 시험에서 틀린 문제(152 에서 다시 짬, 사용자 요청 12/12):
+//   ① 먼저 어디가 달랐는지만 보여 줌. 여기서 「맞게 말했는데 잘못 들었어요」를 누르면 맞은 것으로 치고 다음 문제로(점수도 정답으로)
+//   ② 🎤 를 누르면 짧은 묶음부터 한 묶음씩 늘려 가며 보고 따라 말하고, 마지막에만 가리고 전체를 말함(growPractice)
+// 예전에는 틀리자마자 정답을 보여 주고 곧바로 가린 채 전체 문장을 말하게 했음.
 // 여기서 다시 말해 맞힌 문장은 채점 뒤의 「틀린 문장 다시 말하기」에 또 나오지 않음
 function testFixCard(body, list) {
   clearTimeout(CR_LES_TIMER);
   const F = CR.tfix;
   const i = F.i, d = list[i];
   const reading = d.reading || "";
-  const retry = !!F.retry;
-  F.retry = false;
   const halt = () => { clearTimeout(CR_LES_TIMER); stopSpeak(); stopMyAudio(); if (rec) { try { rec.abort(); } catch {} } };
   const next = () => { halt(); CR.tfix = null; CR_TEST_AUTO = true; saveCR(); renderCourse(); };
-  const okOf = (t) => judgeSpeech(d.ja, t, reading).ok;
   const mine = CR.answers[i]?.said || "";
   const head = el("div", { class: "les-head" },
-    el("div", { class: "les-formula" }, el("b", {}, `주간 시험 ${i + 1} / ${list.length}`), el("span", {}, "틀린 문장 다시 말하기")),
+    el("div", { class: "les-formula" }, el("b", {}, `주간 시험 ${i + 1} / ${list.length}`), el("span", {}, F.ph === "go" ? "틀린 문장 다시 말하기" : "틀린 문장")),
     el("div", { class: "les-dots" }, list.map((_, j) => el("i", { class: j < i ? "ok" : j === i ? "now" : "" }))));
+  const nextLabel = i + 1 < list.length ? "다음 문제 ›" : "채점 ›";
+  body.className = "step-fill-body les-fill";
+  if (F.ph !== "go") {
+    const j = judgeSpeech(d.ja, mine, reading);
+    const guide = el("div", { class: "les-guide" },
+      el("span", { class: "les-tag" }, "어디가 달랐나"),
+      el("p", {}, "🎤를 누르면 짧게 나눠서 차례로 다시 말해요. ▶는 다음 문제로 넘어가요."));
+    const sent = el("div");
+    if (!mine) mountKaraoke(sent, d.ja, { reading, maskMode: "open" }).revealAll(false);
+    const res = speakResultCard({
+      ok: false,
+      label: mine ? (j.why || "모범 답과 달라요") : "말이 들리지 않았어요",
+      target: d.ja,
+      main: mine ? pronDiff(d.ja, mine, reading).node : sent,
+      notes: el("div", { class: "spkc-res-ko" }, d.ko),
+      heard: mine ? "내 말: " + mine : "",
+      onRetry: () => { halt(); F.ph = "go"; saveCR(); renderCourse(); },
+      onNext: next,
+      // 발음은 맞았는데 받아 적기가 틀린 경우: 맞은 것으로 치고 넘어감(채점에는 모범 답이 감)
+      misLink: mine ? el("button", { type: "button", class: "spkc-foot-link", onclick: () => { (CR.answers[i] ||= { said: mine, sec: 99 }).pass = true; passFx({ vol: 0.1 }); addSpokenCount(1); next(); } }, "맞게 말했는데 잘못 들었어요 · 정답으로 넘어가기") : null,
+      nextTitle: "다시 말하지 않고 " + nextLabel.replace(" ›", ""),
+    });
+    put(body, head, guide, res);
+    speak(d.ja);
+    return;
+  }
+  const split = growParts(d.ja, reading).groups.length > 1;
   const guide = el("div", { class: "les-guide" },
-    el("span", { class: "les-tag" }, retry ? "보고 다시 말하기" : "정답 보고 말하기"),
-    el("p", {}, retry ? "문장을 보면서 다시 말해 보세요." : "정답을 보고 들은 뒤 🎤를 누르세요. 누르면 글자가 가려져요.",
-      el("span", { class: "les-mine", lang: LANG }, "내 답: " + (mine || "(무응답)"))));
+    el("span", { class: "les-tag" }, split ? "조금씩 늘려 말하기" : "다시 말하기"),
+    el("p", {}, split ? "앞에서부터 조금씩 늘려 가며 따라 말해요. 마지막에만 가리고 전체를 말해요." : "먼저 보면서 따라 말하고, 그다음에 가리고 말해요."));
   const nav = el("div", { class: "les-nav" },
     el("span", {}),
-    el("button", { type: "button", onclick: next }, i + 1 < list.length ? "다시 말하지 않고 다음 문제 ›" : "다시 말하지 않고 채점 ›"));
-  body.className = "step-fill-body les-fill";
-  put(body, head, guide, speakDrillCard({
-    target: d.ja,
-    reading,
-    ko: d.ko,
-    maskMode: "open",
-    coverOnSpeak: !retry,
-    limit: 0,
-    cleanStage: true,
-    autoPlayAudio: !retry,
-    autoMic: retry,
-    quietStop: TEST_QUIET_MS + 500,
-    passCheck: okOf,
-    onDone: (said) => {
-      const ok = okOf(said);
-      if (ok) { passFx(); addSpokenCount(1); if (!(CR.tfixed ||= {})[i]) { CR.tfixed[i] = true; addScore(3); } }
+    el("button", { type: "button", onclick: next }, "다시 말하지 않고 " + nextLabel));
+  growPractice(body, {
+    target: d.ja, reading, ko: d.ko, pre: [head, guide], post: [nav], base: 75,
+    onFinish: (q) => {
+      const ok = q.ok, said = q.said;
+      const markFixed = () => { if (!(CR.tfixed ||= {})[i]) { CR.tfixed[i] = true; addScore(3); } };
+      if (ok) { passFx(); addSpokenCount(1); markFixed(); }
       else speak(d.ja);
       saveCR();
       const sent = el("div");
       mountKaraoke(sent, d.ja, { reading, maskMode: "open" }).revealAll(ok);
       const res = speakResultCard({
         ok,
-        label: ok ? "✓ 좋아요!" : said ? "다시 확인" : "정답",
+        label: ok ? "✓ 좋아요!" : said ? (q.why || "다시 확인") : "정답",
         target: d.ja,
         main: ok || !said ? sent : pronDiff(d.ja, said, reading).node,
         notes: el("div", { class: "spkc-res-ko" }, d.ko),
         heard: ok ? "" : said ? "내 말: " + said : "듣고 나서 🎤를 눌러 따라 말해 보세요",
         onNext: next,
-        onRetry: () => { halt(); F.retry = true; saveCR(); renderCourse(); },
+        onRetry: q.retry,
+        misLink: !ok && said ? el("button", { type: "button", class: "spkc-foot-link", onclick: () => { passFx({ vol: 0.1 }); addSpokenCount(1); markFixed(); saveCR(); next(); } }, "맞게 말했는데 잘못 들었어요") : null,
         onTouch: () => clearTimeout(CR_LES_TIMER),
         nextTitle: "다음 문제",
       });
       put(body, head, guide, res, nav);
       if (ok) CR_LES_TIMER = setTimeout(() => { if (res.isConnected && currentView === "course" && !COURSE_AWAY) next(); }, 1200);
     },
-  }), nav);
+  });
 }
 
 // ---------- 코스 내장 집중 스피킹: 같은 핵심 문장을 [1단계 보고 → 2단계 빈칸 → 3단계 ⚡ 백지 통역] 3회전 나선형(Spiral) 반복 ----------
@@ -6228,7 +6440,7 @@ function showGraded(body, items, isTest) {
       const x = g[i] || {};
       const sp = el("button", { class: "mini" }, "🔊"); sp.onclick = () => speak(x.fix || it.expected, { btn: sp });
       return el("div", { class: "card q" }, el("div", { class: "q-t" }, `${(V[x.verdict] || ["?"])[0]}${redone[i] ? " → 🔁⭕" : ""} ${it.prompt}`),
-        el("div", { class: "note", lang: LANG }, "내 답: " + (CR.answers[i]?.said || "(무응답)")),
+        el("div", { class: "note", lang: LANG }, "내 답: " + (CR.answers[i]?.said || "(무응답)") + (CR.answers[i]?.pass ? " (잘못 들은 것으로 넘김)" : "")),
         el("div", { class: "model", lang: LANG }, x.fix || it.expected, " ", sp), x.why_ko ? el("div", { class: "note tip" }, x.why_ko) : null);
     }),
     isTest && !pass
@@ -6236,46 +6448,35 @@ function showGraded(body, items, isTest) {
       : el("button", { class: left.length ? "secondary" : "primary", style: "width:100%;margin-top:8px", onclick: nextStep }, left.length ? "다시 말하기 건너뛰고 다음" : "다음"));
 }
 
-// 틀린 문장 다시 말하기: 한국어를 보고 다시 말함. 두 번째부터는 모범 답을 먼저 보여 주고 따라 말하게 함
-// 채점 뒤 「틀린 문장 다시 말하기」: 고친 문장과 까닭을 먼저 보고 → 🎤 를 누르면 가린 채 말하고 → 바로 채점.
-// 틀리면 그 자리에서 다시 말하기만(끝에서 또 나오지 않음). 예전에는 정답 없이 먼저 말하게 하고 틀리면 끝에서 정답과 함께 다시 나왔음
+// 채점 뒤 「틀린 문장 다시 말하기」: 고친 문장을 짧은 묶음부터 한 묶음씩 늘려 가며 보고 따라 말하고, 마지막에만 가리고 전체를 말함(growPractice, 152).
+// 예전에는 고친 문장을 한 번 보여 주고 곧바로 가린 채 전체를 말하게 했음. 틀리면 그 자리에서 보면서 다시 말하기만(끝에서 또 나오지 않음)
 function redoCard(body, items) {
   clearTimeout(CR_LES_TIMER);
   const R2 = CR.redo;
   const at = R2.i, i = R2.q[at], it = items[i], g = CR.graded[i] || {};
   const model = g.fix || it.expected;
   const modelReading = g.fix_reading || it.reading || "";
-  const retry = !!R2.retry;
-  R2.retry = false;
   const halt = () => { clearTimeout(CR_LES_TIMER); stopSpeak(); stopMyAudio(); if (rec) { try { rec.abort(); } catch {} } };
   const go = (n) => { halt(); R2.i = Math.max(0, n); saveCR(); renderCourse(); };
-  const okOf = (t) => judgeSpeech(model, t, modelReading).ok;
   const mine = CR.answers[i]?.said || "";
   const head = el("div", { class: "les-head" },
     el("div", { class: "les-formula" }, el("b", {}, "틀린 문장 다시 말하기"), el("span", {}, `${at + 1} / ${R2.q.length}`)),
     el("div", { class: "les-dots" }, R2.q.map((_, j) => el("i", { class: j < at ? "ok" : j === at ? "now" : "" }))));
+  const split = growParts(model, modelReading).groups.length > 1;
   const guide = el("div", { class: "les-guide" },
-    el("span", { class: "les-tag" }, retry ? "보고 다시 말하기" : "고친 문장 말하기"),
-    el("p", {}, g.why_ko || "고친 문장을 보고 들은 뒤 🎤를 누르세요. 누르면 글자가 가려져요.",
+    el("span", { class: "les-tag" }, split ? "조금씩 늘려 말하기" : "다시 말하기"),
+    el("p", {}, g.why_ko || (split ? "앞에서부터 조금씩 늘려 가며 따라 말해요. 마지막에만 가리고 전체를 말해요." : "먼저 보면서 따라 말하고, 그다음에 가리고 말해요."),
       mine ? el("span", { class: "les-mine", lang: LANG }, "내 답: " + mine) : null));
   const nav = el("div", { class: "les-nav" },
     el("button", { type: "button", disabled: at === 0, onclick: () => go(at - 1) }, "‹ 이전"),
     el("button", { type: "button", onclick: () => go(at + 1) }, "건너뛰기 ›"));
   body.className = "step-fill-body les-fill";
-  put(body, head, guide, speakDrillCard({
-    target: model,
-    reading: modelReading,
-    ko: it.prompt,
-    maskMode: "open",
-    coverOnSpeak: !retry,
-    limit: 0,
-    cleanStage: true,
-    autoPlayAudio: !retry,
-    autoMic: retry,
-    passCheck: okOf,
-    onDone: (said) => {
-      const ok = okOf(said);
-      if (ok) { passFx(); addSpokenCount(1); if (!R2.done[i]) { R2.done[i] = true; addScore(3); } }
+  growPractice(body, {
+    target: model, reading: modelReading, ko: it.prompt, pre: [head, guide], post: [nav], base: 75,
+    onFinish: (q) => {
+      const ok = q.ok, said = q.said;
+      const markDone = () => { if (!R2.done[i]) { R2.done[i] = true; addScore(3); } };
+      if (ok) { passFx(); addSpokenCount(1); markDone(); }
       else speak(model);
       R2.tries[i] = (R2.tries[i] || 0) + 1;
       saveCR();
@@ -6283,19 +6484,20 @@ function redoCard(body, items) {
       mountKaraoke(sent, model, { reading: modelReading, maskMode: "open" }).revealAll(ok);
       const res = speakResultCard({
         ok,
-        label: ok ? "✓ 좋아요!" : said ? "다시 확인" : "정답",
+        label: ok ? "✓ 좋아요!" : said ? (q.why || "다시 확인") : "정답",
         target: model,
         main: ok || !said ? sent : pronDiff(model, said, modelReading).node,
         notes: el("div", { class: "spkc-res-ko" }, it.prompt),
         heard: ok ? "" : said ? "내 말: " + said : "듣고 나서 🎤를 눌러 따라 말해 보세요",
         onNext: () => go(at + 1),
-        onRetry: () => { halt(); R2.retry = true; saveCR(); renderCourse(); },
+        onRetry: q.retry,
+        misLink: !ok && said ? el("button", { type: "button", class: "spkc-foot-link", onclick: () => { passFx({ vol: 0.1 }); addSpokenCount(1); markDone(); saveCR(); go(at + 1); } }, "맞게 말했는데 잘못 들었어요") : null,
         onTouch: () => clearTimeout(CR_LES_TIMER),
       });
       put(body, head, guide, res, nav);
       if (ok) CR_LES_TIMER = setTimeout(() => { if (res.isConnected && currentView === "course" && !COURSE_AWAY) go(at + 1); }, 1200);
     },
-  }), nav);
+  });
 }
 
 const EN_IRREG_MAP = {
