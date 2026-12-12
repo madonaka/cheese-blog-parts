@@ -6201,11 +6201,52 @@ function coldItems(items) {
     CR.patRev ||= (CR.review || []).filter((x) => x.pat);
     if (CR.patRev.length) CR.review = (CR.review || []).filter((x) => !x.pat);
   }
-  const olds = (CR?.patRev || []).map((x) => ({ ja: x.ja, ko: x.meaning_ko, reading: jaRd(x.reading), tag: "", ord: "", old: true, pat: x.pat, pat_ko: x.pat_ko || "" }));
+  const olds = (CR?.patRev || []).map((x) => ({ ja: x.ja, ko: x.meaning_ko, reading: jaRd(x.reading), tag: "", ord: "", old: true, pat: x.pat, pat_ko: x.pat_ko || "", d: x.d || 0 }));
   const mixed = [];
   picks.forEach((x, i) => { mixed.push({ ja: x.ja, ko: x.ko, reading: x.reading, tag: x.tag, ord: x.ord }); if (olds[i]) mixed.push(olds[i]); });
   mixed.push(...olds.slice(picks.length));
   return mixed.map((x, i) => ({ ...x, stage: "blind", cold: true, coldNo: i + 1, coldN: mixed.length }));
+}
+// 상황 보고 말하기(156): 마무리 문장마다 「그 말을 하게 되는 상황」을 받아 옴. 받으면 한국어 문장 대신 상황을 보여 주고, 문형을 맞게 골랐으면 통과.
+// 사용자 지적(12/12): 발음에만 치중하고 「어느 때에 어느 문형을 쓰는지」 감각을 기르는 연습이 없다. 못 받으면(예전 서버 · 오류) 한국어만 보고 말하기 그대로
+function fetchSits() {
+  const B = CR?.blitz;
+  if (!B || CR.study || LANG !== "ja") return;
+  const cold = B.items.filter((x) => x.cold && !x.sit_ko);
+  if (!cold.length) return;
+  const day = CR.day, key = CR.key;
+  api("/api/course/sits", { method: "POST", body: JSON.stringify({ n: day, items: cold.map((x) => ({ ja: x.ja, ko: x.ko, d: x.old ? x.d || 0 : day })).filter((x) => x.d) }) })
+    .then((r) => {
+      if (!CR?.blitz || CR.day !== day || CR.key !== key) return;
+      const by = new Map((r.sits || []).map((x) => [x.ja, x]));
+      let hit = 0;
+      for (const x of CR.blitz.items) {
+        const y = x.cold && by.get(x.ja);
+        if (y?.sit_ko) { x.sit_ko = y.sit_ko; x.say_ko = y.say_ko || ""; x.use_ko = y.use_ko || ""; hit++; }
+      }
+      if (hit) saveCR();
+    })
+    .catch(() => {});
+}
+// 상황 문제에서 문형을 맞게 골랐나: 그 문장의 문형 줄기가 내 말에 들어 있으면 맞은 것(낱말이 조금 달라도). 줄기를 못 뽑는 문형은 여기서 판정하지 않음
+function sitPatOk(it, said) {
+  if (!it?.sit_ko || !said) return false;
+  const own = it.old ? { pattern: it.pat, pattern_ko: it.pat_ko } : CR.plan;
+  const A = own?.pattern ? patOf(it.ja, [{ pattern: own.pattern, pattern_ko: own.pattern_ko || "-" }]) : null;
+  return !!(A?.stem && patNorm(said).includes(A.stem));
+}
+// 상황 문제를 모범 답과 다르게 말했을 때: 그 말도 이 상황에서 통하는지 물어봄(비슷한 표현 판정을 그대로 씀. 상황을 「말할 내용」 자리에 넘김).
+// 한 상황에 문형이 둘 다 맞는 때가 있어서(〜ざるを得ない 와 〜ないわけにはいかない) 문형 이름만으로 틀렸다고 하지 않음
+function sitAltBox(it, said, onOk) {
+  const box = el("div", { class: "sit-alt" }, thinkingEl("이 상황에서 통하는 말인지 보는 중"));
+  api("/api/speak/alt", { method: "POST", body: JSON.stringify({ target: it.ja, said, ko: `상황: ${it.sit_ko}${it.say_ko ? ` / 말할 내용: ${it.say_ko}` : ""}`.slice(0, 200) }) })
+    .then((r) => {
+      const good = r.verdict === "ok_alt" || r.verdict === "same";
+      put(box, el("div", { class: "alt-v " + (good ? "mid" : "bad") }, good ? "△ 이 상황에서는 그 말도 통해요" : "✗ 이 상황에는 맞지 않아요"), r.note_ko ? el("div", { class: "note" }, r.note_ko) : null);
+      if (good) onOk?.();
+    })
+    .catch(() => box.remove());
+  return box;
 }
 function stepCourseBlitz(body) {
   clearTimeout(CR_LES_TIMER);
@@ -6216,6 +6257,7 @@ function stepCourseBlitz(body) {
     if (p.chains?.chains?.length) {
       const items = chainItems(p.chains.chains);
       items.push(...coldItems(items));
+      setTimeout(fetchSits, 0);
       CR.blitz = { spiral: true, chainMode: true, target: items.length, chunkSize: 5, nextSetNo: 2, items, i: 0, passed: 0, streak: 0, bestStreak: 0, wrong: [], missedMap: {}, scored: [], mode: "main", done: false, reported: false, started: Date.now() };
       saveCR();
     } else {
@@ -6349,7 +6391,7 @@ function stepCourseBlitz(body) {
   const tagPill = it.tag && /^(단어장|확장|🏷|✨)/.test(it.tag) ? ` · ${it.tag}` : "";
   const inChain = !!B.chainMode && B.mode === "main" && !!it.chain;
   const stageLabel = it.cold && B.mode === "main"
-    ? `마무리 ${it.coldNo}/${it.coldN} · 한국어만 보고 말하기`
+    ? `마무리 ${it.coldNo}/${it.coldN} · ${it.sit_ko ? "상황 보고 말하기" : "한국어만 보고 말하기"}`
     : inChain
     ? `${it.tag ? it.tag + " · " : ""}${it.stepNo}/${it.stepN} · ${it.stepNo === 1 ? "바탕 문장" : "바꿔 말하기"}`
     : ({
@@ -6427,9 +6469,13 @@ function stepCourseBlitz(body) {
       onDone: (said, sec, audioUrl) => {
         const diff = pronDiff(it.ja, said, it.reading || "");
         const jg = judgeSpeech(it.ja, said, it.reading || "");
-        if (!jg.ok && it.cold) { const mix = patMixNote(it.ja, said, it.old ? { pattern: it.pat, pattern_ko: it.pat_ko } : CR.plan); if (mix) jg.why = mix; }
+        // 상황 문제: 낱말이 모범 문장과 달라도 문형을 맞게 골랐으면 통과(모범 문장과 견줘 보여 줌)
+        const sitMain = !!it.sit_ko && B.mode === "main";
+        if (!jg.ok && it.cold) { const mix = patMixNote(it.ja, said, it.old ? { pattern: it.pat, pattern_ko: it.pat_ko } : CR.plan); if (mix) jg.why = sitMain ? mix.replace("문형이 달라요. ", "모범 답과 다른 문형이에요. ") : mix; }
         const pct = jg.pct;
-        const ok = jg.ok;
+        const patPass = !jg.ok && sitMain && sitPatOk(it, said);
+        if (patPass) jg.why = "";
+        const ok = jg.ok || patPass;
         if (ok) addSpokenCount(1);
         if (!B.scored.includes(B.i)) {
           B.scored.push(B.i);
@@ -6499,10 +6545,23 @@ function stepCourseBlitz(body) {
           el("div", { class: "card spk-card spkc-card blitz-res" },
             el("div", { class: "spkc-star" }, starBtn({ text: it.ja, reading: it.reading || "", meaning_ko: it.ko, kind: "sentence" })),
             el("div", { class: "blitz-res-scroll" + (ok ? " is-ok" : "") },
-            jg.why ? el("div", { class: "note", style: "text-align:center;color:#b91c1c;font-weight:700;margin-bottom:6px" }, jg.why) : null,
-            ok ? el("div", { class: "spk-stage", style: "min-height:0;padding:0" }, doneSent) : diff.node,
+            jg.why ? el("div", { class: "note blitz-why", style: "text-align:center;color:#b91c1c;font-weight:700;margin-bottom:6px" }, jg.why) : null,
+            patPass ? el("div", { class: "note good", style: "text-align:center;margin-bottom:6px" }, "문형을 맞게 골랐어요. 나머지는 모범 문장과 견줘 보세요.") : null,
+            sitMain && !ok && said ? sitAltBox(it, said, () => {
+              if (!B.wrong.includes(B.i)) return;
+              B.wrong = B.wrong.filter((x) => x !== B.i); B.passed++; B.streak++; if (B.streak > B.bestStreak) B.bestStreak = B.streak;
+              if (B.missedMap) delete B.missedMap[B.i];
+              addSpokenCount(1); addScore(1); saveCR(); passFx({ vol: 0.12 });
+              const pill = body.querySelector(".blitz-res .spk-pill");
+              if (pill) { pill.className = "spk-pill ok"; pill.textContent = "✓ 통하는 말이에요"; }
+              const why = body.querySelector(".blitz-res .blitz-why");
+              if (why) { why.style.color = ""; why.style.fontWeight = ""; }
+              body.querySelector(".blitz-res-scroll")?.classList.add("is-ok");
+            }) : null,
+            ok && !patPass ? el("div", { class: "spk-stage", style: "min-height:0;padding:0" }, doneSent) : diff.node,
             LANG === "ja" && it.reading ? el("div", { class: "spk-reading" }, it.reading) : null,
             el("div", { class: "spk-hint-row" }, el("span", { class: "spk-hint-tag" }, "Hint"), el("span", {}, it.ko)),
+            sitMain && it.use_ko ? el("div", { class: "sit-use" }, el("b", {}, "이럴 때 써요"), el("span", {}, it.use_ko)) : null,
             (!ok || pct < 100) && said ? el("div", { class: "note", lang: LANG, style: "text-align:center" }, "내 말(인식): " + said) : !ok ? el("div", { class: "note", lang: LANG, style: "text-align:center" }, "내 말(인식): (무응답)") : null,
             el("div", { class: "spk-compare" }, sp, slow),
             pronSelfCheckBar(it.ja, audioUrl),
@@ -6522,7 +6581,7 @@ function stepCourseBlitz(body) {
             ok ? altBtn(() => altCard(it.ja, "", it.ko)) : null),
             el("div", { class: "spkc-controls" },
               el("div", { class: "spkc-live-slot" },
-                el("span", { class: "spk-pill " + (ok ? "ok" : "bad") }, `${ok ? "✓ 완벽" : "다시 해 봐요"} · ${pct}%${ok && sec <= 5 ? ` · ⚡${sec.toFixed(1)}초` : ""}`)),
+                el("span", { class: "spk-pill " + (ok ? "ok" : "bad") }, patPass ? "✓ 문형이 맞아요" : `${ok ? "✓ 완벽" : "다시 해 봐요"} · ${pct}%${ok && sec <= 5 ? ` · ⚡${sec.toFixed(1)}초` : ""}`)),
               el("div", { class: "row-btns blitz-res-btns" }, retryBtn, nextBtn),
               el("div", { class: "spkc-sub-links" }, !ok && said
                 ? el("button", { type: "button", class: "spkc-foot-link", onclick: markMisheardPass }, "맞게 말했는데 잘못 들었어요")
@@ -6536,14 +6595,25 @@ function stepCourseBlitz(body) {
           // 맞히면 정답 문장·내 발음 인식을 눈으로 확인할 시간(2.5초)을 준 뒤 다음 문장으로(원하면 ▶ 즉시 이동, 카드를 건드리면 멈춤)
           passFx();
           clearTimeout(CR_LES_TIMER);
-          CR_LES_TIMER = setTimeout(() => { if (nextBtn.isConnected && currentView === "course" && !COURSE_AWAY) goNext(); }, 2500);
+          // 상황 문제는 「이럴 때 써요」를 읽을 틈을 더 줌
+          CR_LES_TIMER = setTimeout(() => { if (nextBtn.isConnected && currentView === "course" && !COURSE_AWAY) goNext(); }, sitMain ? 4500 : 2500);
           body.querySelector(".blitz-res-scroll")?.addEventListener("pointerdown", () => clearTimeout(CR_LES_TIMER));
         }
       },
     }),
     bottomNav);
   // 마무리에 앞 수업 문형이 섞여 있을 때: 한국어에 문형 뜻이 안 보이는 문장에는 「문형 뜻」을 붙임(155)
-  if (it.cold && B.mode === "main" && B.items.some((x) => x.old)) {
+  if (it.cold && it.sit_ko && B.mode === "main") {
+    // 상황 문제(156): 한국어 문장 대신 상황과 말할 내용만 보여 줌. 문형 뜻은 붙이지 않음(문형을 고르는 것이 문제)
+    const z = body.querySelector(".spkc-card .spkc-prompt-zone");
+    const sub = z ? z.querySelector(".spkc-blind-sub") : null, koEl = z ? z.querySelector(".spkc-blind-ko") : null;
+    if (sub && koEl) {
+      sub.textContent = "⚡ 이 상황에서 뭐라고 말할까요?";
+      koEl.textContent = it.sit_ko;
+      koEl.classList.add("is-sit");
+      if (it.say_ko) koEl.after(el("div", { class: "spkc-sit-say" }, el("b", {}, "말할 내용"), el("span", {}, it.say_ko)));
+    }
+  } else if (it.cold && B.mode === "main" && B.items.some((x) => x.old)) {
     const own = it.old ? { pattern: it.pat, pattern_ko: it.pat_ko } : CR.plan;
     const pi = own?.pattern_ko ? patOf(it.ja, [own], true) : null;
     // 한국어 문장 바로 위(단계 이름표 아래)에 둠: 카드 맨 위에 두면 문장과 멀어서 눈에 안 들어옴
