@@ -5795,6 +5795,92 @@ function stepPattern(body) {
 // 틀리면 그 자리에서 정답을 보고 한 번 다시 말한 뒤 넘어감(점수는 처음 말한 답으로 매김).
 // 예전에는 문제마다 🎤 → (틀리면 🎤 한 번 더) → 「다음 문제」를 눌러야 했고, 틀려도 정답만 보여 주고 넘어갔음.
 // 사용자 지적(12/5): 「왜 또 마이크가 바로 안 되고 내가 버튼을 눌러야 하나. 틀려도 반복 없이 그냥 넘어간다」
+// ---------- 비슷한 문형 가려 쓰기(155) ----------
+// 한국어만 보고 말하는 자리에서는 「어느 문형으로 말할지」를 알 수 있어야 함(사용자 지적 12/12: 〜ざるを得ない · 〜わけにはいかない 가 구분이 안 됨).
+// ① 한국어 문장에 문형 뜻(pattern_ko)의 알맹이가 없으면 문제 아래에 「문형 뜻」을 붙임 ② 다른 문형으로 말해서 틀리면 둘을 견줘 줌
+const patNorm = (t) => (LANG === "en"
+  ? " " + String(t || "").toLowerCase().replace(/[^a-z' ]+/g, " ").replace(/\s+/g, " ").trim() + " "
+  // 받아 적기가 한자로 줄 때가 있는 것만 가나로 맞춤(仕事 · 翻訳 같은 낱말은 건드리지 않게 자리를 좁힘)
+  : String(t || "").replace(/を得/g, "をえ").replace(/(^|[^一-龥])訳/g, "$1わけ").replace(/筈/g, "はず").replace(/[\s。、！？!?.,・「」『』()（）〜~]/g, ""));
+// 문형 꼴 하나에서 문장 안에서 찾을 줄기를 뽑음(활용 꼬리를 뗌): 〜ざるを得ない → ざるをえ, 〜わけにはいかない → わけにはい, 〜わけではない → わけでは. 너무 짧으면(3자 미만) 못 찾는 것으로 둠
+function patStems(form) {
+  let k = String(form || "").replace(/[(（][^)）]*[)）]/g, "").replace(/[가-힣]+/g, "").trim();
+  if (LANG === "en") {
+    k = k.toLowerCase().replace(/\b(?:v|n|adj|adv|noun|verb|ing)\b/g, " ").replace(/[^a-z' ]+/g, " ").replace(/\s+/g, " ").trim();
+    return k.length >= 4 ? [" " + k + " "] : [];
+  }
+  k = patNorm(k);
+  const neg = /ない$/.test(k);
+  k = k.replace(/(?:ません|ない|ます|です|だ)$/, "");
+  if (neg && /[かがさたなばまらわ]$/.test(k) && k.length > 3) k = k.slice(0, -1);
+  else if (!neg && /する$/.test(k)) k = k.slice(0, -2);
+  else if (!neg && /[うくぐすつぬぶむる]$/.test(k) && k.length > 3) k = k.slice(0, -1);
+  return k.length >= 3 ? [k] : [];
+}
+const patGloss = (ko) => String(ko || "").replace(/\s*[(（][^)）]*[)）]\s*/g, " ").replace(/\s+/g, " ").trim();
+// plans([{ pattern, pattern_ko }]) 가운데 target 문장에 들어 있는 문형 { form, ko, stem }. 여럿이면 줄기가 가장 긴 것.
+// sure: 이 문장이 그 문형의 문장임을 이미 앎(줄기를 못 찾아도 그 문형으로 침)
+function patOf(target, plans, sure = false) {
+  const t = patNorm(target);
+  let hit = null, tie = false;
+  for (const p of plans || []) {
+    if (!p?.pattern || !p.pattern_ko) continue;
+    const forms = String(p.pattern).split("/").map((x) => x.trim()).filter(Boolean);
+    const kos = String(p.pattern_ko).split("/").map(patGloss).filter(Boolean);
+    forms.forEach((f, i) => {
+      for (const st of patStems(f)) {
+        if (!t.includes(st)) continue;
+        if (hit && st.length === hit.stem.length && f !== hit.form) tie = true;
+        if (!hit || st.length > hit.stem.length) { hit = { form: f, ko: kos.length === forms.length ? kos[i] : kos.join(" / "), stem: st }; tie = false; }
+      }
+    });
+  }
+  if (hit && !tie) return hit;
+  if (sure && (plans || []).length === 1 && plans[0]?.pattern_ko) return { form: plans[0].pattern, ko: patGloss(plans[0].pattern_ko), stem: "" };
+  return null;
+}
+// 한국어 문장에 그 문형 뜻의 알맹이가 이미 있나(「~할 수밖에 없다」 → 「수밖에없」). 있으면 문형 뜻을 따로 붙이지 않음
+function koHasCue(ko, gloss) {
+  const g = String(gloss || "");
+  let core = g.includes("~") ? g.replace(/^.*?~\S*\s*/, "") : g;
+  if (!core) core = (g.match(/~(\S+)/) || [])[1] || "";
+  core = core.replace(/다$/, "").replace(/\s/g, "");
+  return core.length >= 3 && String(ko || "").replace(/\s/g, "").includes(core);
+}
+const patChip = (gloss, inline = false) => {
+  const chip = el("div", { class: "vb-word-chip" + (inline ? " pat-chip" : "") }, el("span", { class: "vbw-tag" }, "문형 뜻"), el("b", {}, gloss));
+  return inline ? chip : el("div", { class: "spkc-top-slot" }, chip);
+};
+// 이번 주 수업의 문형(주간 시험에서 씀)
+function weekPlans(day = CR?.day || 0) {
+  const co = S?.course;
+  if (!co?.plan || !co.perWeek || !day) return [];
+  const from = day - ((day - 1) % co.perWeek);
+  return co.plan.filter((p) => p && !p.test && p.pattern && p.n >= from && p.n < day);
+}
+// 다른 문형으로 말해서 틀렸을 때 둘을 견주는 한 줄. own = 그 문장의 문형을 이미 알 때 { pattern, pattern_ko }
+function patMixNote(target, said, own = null) {
+  if (!said || !S?.course?.plan) return "";
+  const day = CR?.day || 0;
+  const plans = S.course.plan.filter((p) => p && !p.test && p.pattern && p.pattern_ko && p.n <= day && p.n >= day - 12);
+  const A = own?.pattern_ko ? patOf(target, [own], true) : patOf(target, plans);
+  if (!A) return "";
+  const t = patNorm(target), h = patNorm(said);
+  if (A.stem && h.includes(A.stem)) return "";
+  let B = null;
+  for (const p of plans) {
+    const forms = String(p.pattern).split("/").map((x) => x.trim()).filter(Boolean);
+    const kos = String(p.pattern_ko).split("/").map(patGloss).filter(Boolean);
+    forms.forEach((f, i) => {
+      for (const st of patStems(f)) {
+        if (!h.includes(st) || t.includes(st) || f === A.form) continue;
+        if (!B || st.length > B.stem.length) B = { form: f, ko: kos.length === forms.length ? kos[i] : kos.join(" / "), stem: st };
+      }
+    });
+  }
+  return B ? `문형이 달라요. 이 문장은 ${A.form}(${A.ko}), 방금 말한 것은 ${B.form}(${B.ko})예요.` : "";
+}
+
 const TEST_SEC = 7;          // 빨리 말한 덤(+3)의 기준. 문제가 뜬 때부터 잼(마이크가 저절로 켜지므로 읽는 시간이 들어감. 예전에는 마이크를 누른 때부터 5초)
 const TEST_QUIET_MS = 2500;  // 이만큼 새로 들린 말이 없으면 말이 끝난 것으로 봄
 let CR_TEST_AUTO = false;    // 시험 안에서 넘어온 화면에서만 마이크를 저절로 켬. 목록에서 들어왔거나 새로 고친 직후에는 「시험 시작」 화면부터
@@ -5819,12 +5905,21 @@ function stepDrills(body, key) {
           el("div", {}, "· 말을 멈추면 바로 채점하고, 맞히면 저절로 다음 문제로 넘어가요."),
           el("div", {}, "· 틀리면 어디가 달랐는지 보여 줘요. 짧게 나눠 차례로 다시 말하거나, 잘못 들은 것이면 맞은 것으로 넘길 수 있어요."),
           el("div", {}, `· 점수는 처음 말한 답으로 매겨요. 70점부터 통과, ${TEST_SEC}초 안에 말하면 +3.`)),
+        // 이번 주 문형을 한국어 뜻과 나란히(155): 비슷한 문형을 뜻으로 가르게
+        weekPlans().length ? el("div", { class: "week-pats" },
+          el("b", {}, "이번 주 문형"),
+          weekPlans().flatMap((p) => {
+            const forms = String(p.pattern).split("/").map((x) => x.trim()).filter(Boolean);
+            const kos = String(p.pattern_ko || "").split("/").map((x) => x.trim()).filter(Boolean);
+            return forms.map((f, k) => el("div", { class: "week-pat" }, el("span", { lang: LANG }, f), el("i", {}, kos.length === forms.length ? kos[k] : kos.join(" / "))));
+          })) : null,
         el("button", { class: "primary", style: "margin-top:14px", onclick: () => { CR_TEST_AUTO = true; renderCourse(); } }, n ? `${n + 1}번 문제부터 이어 하기 ▶` : "시험 시작 ▶")));
       return;
     }
     const headOf = (extra) => el("div", { class: "h" }, `주간 시험 ${n + 1} / ${list.length}${extra}`);
+    const pi = d.pat_ko ? patOf(d.ja, [{ pattern: d.pat, pattern_ko: d.pat_ko }], true) : patOf(d.ja, weekPlans());
     put(body, headOf(` · ${TEST_SEC}초 안에 말하면 +3`),
-      answerCard({ prompt: d.ko, limit: TEST_SEC, big: true, expect: d.ja, expectReading: d.reading || "", autoMic: true, quietStop: TEST_QUIET_MS, onDone: (said, sec) => {
+      answerCard({ prompt: d.ko, sub: pi && !koHasCue(d.ko, pi.ko) ? `문형 뜻 · ${pi.ko}` : "", limit: TEST_SEC, big: true, expect: d.ja, expectReading: d.reading || "", autoMic: true, quietStop: TEST_QUIET_MS, onDone: (said, sec) => {
         // 바로 판정(모범과 같은지). 뜻이 통하는 다른 표현은 끝에 AI 채점이 따로 인정해 줌
         const okNow = judgeSpeech(d.ja, said, d.reading || "").ok;
         CR.answers[n] = { said, sec, ok: okNow };
@@ -5871,6 +5966,7 @@ function testFixCard(body, list) {
   body.className = "step-fill-body les-fill";
   if (F.ph !== "go") {
     const j = judgeSpeech(d.ja, mine, reading);
+    const mix = patMixNote(d.ja, mine, d.pat_ko ? { pattern: d.pat, pattern_ko: d.pat_ko } : null);
     const guide = el("div", { class: "les-guide" },
       el("span", { class: "les-tag" }, "어디가 달랐나"),
       el("p", {}, "정답을 듣고 나면 짧게 나눠서 다시 말해요. ▶는 다음 문제로 넘어가요."));
@@ -5880,10 +5976,10 @@ function testFixCard(body, list) {
     if (!mine) mountKaraoke(sent, d.ja, { reading, maskMode: "open" }).revealAll(false);
     const res = speakResultCard({
       ok: false,
-      label: mine ? (j.why || "모범 답과 달라요") : "말이 들리지 않았어요",
+      label: mine ? (mix ? "문형이 달라요" : j.why || "모범 답과 달라요") : "말이 들리지 않았어요",
       target: d.ja,
       main: mine ? pronDiff(d.ja, mine, reading).node : sent,
-      notes: el("div", { class: "spkc-res-ko" }, d.ko),
+      notes: el("div", {}, el("div", { class: "spkc-res-ko" }, d.ko), mix ? el("div", { class: "pat-mix" }, mix.replace("문형이 달라요. ", "")) : null),
       heard: mine ? "내 말: " + mine : "",
       onRetry: startGo,
       onNext: next,
@@ -5896,7 +5992,8 @@ function testFixCard(body, list) {
     // 정답 소리가 끝나면 저절로 다시 말하기로 넘어감(🎤 를 누르지 않아도 됨, 153). 화면을 건드리면 멈추고 기다림
     speak(d.ja, { onEnd: () => {
       if (touched || !res.isConnected) return;
-      CR_LES_TIMER = setTimeout(() => { if (!touched && res.isConnected && currentView === "course" && !COURSE_AWAY) startGo(); }, 1200);
+      // 문형을 견주는 글이 있으면 읽을 틈을 더 줌
+      CR_LES_TIMER = setTimeout(() => { if (!touched && res.isConnected && currentView === "course" && !COURSE_AWAY) startGo(); }, mix ? 4500 : 1200);
     } });
     return;
   }
@@ -6098,7 +6195,17 @@ function coldItems(items) {
     while (k > 1 && len(steps[k]) > 24) k--;
     picks.push(steps[k]);
   }
-  return picks.map((x, i) => ({ ja: x.ja, ko: x.ko, reading: x.reading, tag: x.tag, ord: x.ord, stage: "blind", cold: true, coldNo: i + 1, coldN: picks.length }));
+  // 앞 수업의 문형 문장(복습 목록의 pat 항목)을 사이사이에 섞음(155): 문장마다 「어느 문형으로 말할지」를 골라야 비슷한 문형이 갈림.
+  // 여기서 쓴 문장은 복습 단계에서 또 나오지 않게 복습 목록에서 뺌(CR.patRev 에 따로 둠: 이 단계를 다시 시작해도 다시 섞이게)
+  if (CR && !CR.study) {
+    CR.patRev ||= (CR.review || []).filter((x) => x.pat);
+    if (CR.patRev.length) CR.review = (CR.review || []).filter((x) => !x.pat);
+  }
+  const olds = (CR?.patRev || []).map((x) => ({ ja: x.ja, ko: x.meaning_ko, reading: jaRd(x.reading), tag: "", ord: "", old: true, pat: x.pat, pat_ko: x.pat_ko || "" }));
+  const mixed = [];
+  picks.forEach((x, i) => { mixed.push({ ja: x.ja, ko: x.ko, reading: x.reading, tag: x.tag, ord: x.ord }); if (olds[i]) mixed.push(olds[i]); });
+  mixed.push(...olds.slice(picks.length));
+  return mixed.map((x, i) => ({ ...x, stage: "blind", cold: true, coldNo: i + 1, coldN: mixed.length }));
 }
 function stepCourseBlitz(body) {
   clearTimeout(CR_LES_TIMER);
@@ -6320,6 +6427,7 @@ function stepCourseBlitz(body) {
       onDone: (said, sec, audioUrl) => {
         const diff = pronDiff(it.ja, said, it.reading || "");
         const jg = judgeSpeech(it.ja, said, it.reading || "");
+        if (!jg.ok && it.cold) { const mix = patMixNote(it.ja, said, it.old ? { pattern: it.pat, pattern_ko: it.pat_ko } : CR.plan); if (mix) jg.why = mix; }
         const pct = jg.pct;
         const ok = jg.ok;
         if (ok) addSpokenCount(1);
@@ -6434,6 +6542,13 @@ function stepCourseBlitz(body) {
       },
     }),
     bottomNav);
+  // 마무리에 앞 수업 문형이 섞여 있을 때: 한국어에 문형 뜻이 안 보이는 문장에는 「문형 뜻」을 붙임(155)
+  if (it.cold && B.mode === "main" && B.items.some((x) => x.old)) {
+    const own = it.old ? { pattern: it.pat, pattern_ko: it.pat_ko } : CR.plan;
+    const pi = own?.pattern_ko ? patOf(it.ja, [own], true) : null;
+    // 한국어 문장 바로 위(단계 이름표 아래)에 둠: 카드 맨 위에 두면 문장과 멀어서 눈에 안 들어옴
+    if (pi && !koHasCue(it.ko, pi.ko)) body.querySelector(".spkc-card .spkc-prompt-zone .spkc-badge")?.after(patChip(pi.ko, true));
+  }
   // 사슬의 2번째 문장부터: 카드 맨 위에 앞 문장과 「무엇을 바꿀지」를 보여 줌(영어 답은 가려져 있음)
   if (inChain && it.stepNo > 1) {
     body.querySelector(".spkc-card .spkc-prompt-zone")?.prepend(el("div", { class: "spkc-top-slot" },
@@ -6713,6 +6828,7 @@ function stepEnDayReview(body, list) {
           },
         });
       };
+      const revMix = !ok && w.pat ? patMixNote(target, said, w.pat_ko ? { pattern: w.pat, pattern_ko: w.pat_ko } : null) : "";
       let resCard = null;
       const altEl = !ok && said && isLongSent
         ? altCard(target, said, w.meaning_ko || "", (v) => {
@@ -6731,11 +6847,12 @@ function stepEnDayReview(body, list) {
         : null;
       resCard = speakResultCard({
         ok,
-        label: ok ? "✓ 좋아요!" : said ? "다시 확인" : "정답",
+        label: ok ? "✓ 좋아요!" : revMix ? "문형이 달라요" : said ? "다시 확인" : "정답",
         target,
         top: isLongSent || w.pat ? null : el("div", { class: "spkc-top-slot" }, el("div", { class: "vb-word-chip" }, el("span", { class: "vbw-tag" }, "오늘의 말"), el("b", {}, w.ja), el("span", { class: "vbw-m" }, w.meaning_ko))),
         main: ok || !said ? sent : pronDiff(target, said, targetRd).node,
-        notes: (useCloze && w.example_ko) || ((isLongSent || w.pat) && w.meaning_ko) ? el("div", { class: "spkc-res-ko" }, useCloze ? w.example_ko : w.meaning_ko) : null,
+        notes: (useCloze && w.example_ko) || ((isLongSent || w.pat) && w.meaning_ko)
+          ? el("div", {}, el("div", { class: "spkc-res-ko" }, useCloze ? w.example_ko : w.meaning_ko), revMix ? el("div", { class: "pat-mix" }, revMix.replace("문형이 달라요. ", "")) : null) : null,
         heard: ok ? "" : said ? "내 말: " + said + (parts ? " · 🎤를 누르면 나눠서 연습해요" : "") : "듣고 나서 🎤를 눌러 따라 말해 보세요",
         onNext: () => { halt(); renderCourse(); },
         // 바로 다시 말하기: 끝에 다시 나오게 해 둔 것은 빼고 이 자리에서 보고 말함(긴 일본어 문장은 토막 연습)
@@ -6751,6 +6868,7 @@ function stepEnDayReview(body, list) {
       put(body, head, guide, resCard, nav);
     },
   });
+  if (w.pat && w.pat_ko && !retry) { const pi = patOf(w.ja, [{ pattern: w.pat, pattern_ko: w.pat_ko }], true); if (pi && !koHasCue(w.meaning_ko, pi.ko)) micCard.querySelector(".spkc-prompt-zone .spkc-blind-box")?.before(patChip(pi.ko, true)); }
   if (useCloze && !retry) micCard.querySelector(".spkc-prompt-zone")?.prepend(el("div", { class: "spkc-top-slot" }, el("div", { class: "vb-word-chip" }, el("span", { class: "vbw-tag" }, "빈칸의 뜻"), el("b", {}, w.meaning_ko))));
   put(body, head, guide, micCard, nav);
 }
