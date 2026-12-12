@@ -1338,9 +1338,9 @@ function renderHome() {
 
   // 복습함: 오늘 몇 개인지는 복습함 자료를 받아야 알 수 있어 뒤에서 한 번 받아 옴
   if (!RV && !HOME_RV_TRIED) { HOME_RV_TRIED = true; rvLoad(true); }
-  const rvN = RV?.today?.count || 0;
+  const rvN = (RV?.today?.count || 0) + RV_PATS; // 낱말 + 다시 볼 때가 된 배운 문형 문장(158)
   const reviewRow = rvN
-    ? todo("", "📒", `복습 ${rvN}개 · 약 ${Math.max(1, Math.round((rvN * 15) / 60))}분`, "배운 말을 잊을 만할 때 다시 만나요", () => { switchView("weak"); startReview(0); })
+    ? todo("", "📒", `복습 ${rvN}개 · 약 ${Math.max(1, Math.round((rvN * 15) / 60))}분`, RV_PATS ? `배운 문형 ${RV_PATS}문장부터 나와요` : "배운 말을 잊을 만할 때 다시 만나요", () => { switchView("weak"); startReview(0); })
     : todo(RV?.today?.done ? "done" : "", RV?.today?.done ? "✓" : "📒", RV?.today?.done ? `오늘 복습 끝 (${RV.today.done}개)` : "복습함", RV ? (RV.today?.done ? "내일 다시 만나요" : "오늘 복습할 것이 아직 없어요") : "불러오는 중…", () => switchView("weak"));
 
   // 듣기: 코스에서 배운 말이 다시 나오는 1분 듣기. 만들어 둔 것이 있으면 그것부터
@@ -5859,10 +5859,10 @@ function weekPlans(day = CR?.day || 0) {
   return co.plan.filter((p) => p && !p.test && p.pattern && p.n >= from && p.n < day);
 }
 // 다른 문형으로 말해서 틀렸을 때 둘을 견주는 한 줄. own = 그 문장의 문형을 이미 알 때 { pattern, pattern_ko }
-function patMixNote(target, said, own = null) {
+function patMixNote(target, said, own = null, all = false) {
   if (!said || !S?.course?.plan) return "";
   const day = CR?.day || 0;
-  const plans = S.course.plan.filter((p) => p && !p.test && p.pattern && p.pattern_ko && p.n <= day && p.n >= day - 12);
+  const plans = S.course.plan.filter((p) => p && !p.test && p.pattern && p.pattern_ko && (all ? !!S.course.done?.[p.n] : p.n <= day && p.n >= day - 12));
   const A = own?.pattern_ko ? patOf(target, [own], true) : patOf(target, plans);
   if (!A) return "";
   const t = patNorm(target), h = patNorm(said);
@@ -5887,6 +5887,11 @@ function patLog(items) {
   const list = (items || []).filter((x) => x && x.d > 0).map((x) => ({ d: x.d, ok: !!x.ok }));
   if (!list.length || !S?.course) return Promise.resolve(false);
   return api("/api/course/patlog", { method: "POST", body: JSON.stringify({ items: list }) }).then((r) => !!r.ok).catch(() => false);
+}
+// 수업 복습에 나온 약점 노트의 결과를 적음(158): 두 번 맞히면 졸업, 세 번 내리 못 맞히면 수업 복습에서 빠짐(노트에는 남음).
+// 예전에는 여기서 맞혀도 기록이 안 남아 같은 말이 끝없이 돌았음. 예전 서버는 모르는 action 이라 아무 일도 안 함
+function weakRvLog(id, ok) {
+  api("/api/weak/update", { method: "POST", body: JSON.stringify({ id, action: "review", ok: !!ok }) }).then((r) => { if (r?.weak) S.weak = r.weak; }).catch(() => {});
 }
 // 문장이 어느 회차의 문형인지(시험 문제에 회차가 안 적혀 있을 때). 못 찾으면 0
 function patDayOf(ja, max = CR?.day || 0) {
@@ -6249,7 +6254,7 @@ function fetchSits() {
 // 상황 문제에서 문형을 맞게 골랐나: 그 문장의 문형 줄기가 내 말에 들어 있으면 맞은 것(낱말이 조금 달라도). 줄기를 못 뽑는 문형은 여기서 판정하지 않음
 function sitPatOk(it, said) {
   if (!it?.sit_ko || !said) return false;
-  const own = it.old ? { pattern: it.pat, pattern_ko: it.pat_ko } : CR.plan;
+  const own = it.patForm ? { pattern: it.patForm, pattern_ko: it.patKo } : it.old ? { pattern: it.pat, pattern_ko: it.pat_ko } : CR?.plan;
   const A = own?.pattern ? patOf(it.ja, [{ pattern: own.pattern, pattern_ko: own.pattern_ko || "-" }]) : null;
   return !!(A?.stem && patNorm(said).includes(A.stem));
 }
@@ -6899,7 +6904,7 @@ function stepEnDayReview(body, list) {
       const ok = okOf(said);
       if (ok) { passFx(); addSpokenCount(1); }
       CR.tries[idx] = tries + 1;
-      if (!tries) { CR.answers[idx] = { said, sec, ok }; if (ok) addScore(5 + (sec <= 3 ? 3 : 0)); if (w.pat && w.d) patLog([{ d: w.d, ok }]); }
+      if (!tries) { CR.answers[idx] = { said, sec, ok }; if (ok) addScore(5 + (sec <= 3 ? 3 : 0)); if (w.pat && w.d) patLog([{ d: w.d, ok }]); if (w.weakId) weakRvLog(w.weakId, ok); }
       else if (ok) { (CR.answers[idx] ||= { said, sec, ok: false }).fixed = true; addScore(3); }
       const willRetry = !ok && tries + 1 < 3;
       if (willRetry) CR.queue.push(idx); // 틀리면 끝에 한 번 더
@@ -6962,7 +6967,7 @@ function stepEnDayReview(body, list) {
         onRetry: parts ? runChunks : () => { halt(); unqueue(); CR.i = at; CR.revRetry = true; saveCR(); renderCourse(); },
         misLink: !ok && said ? el("button", { type: "button", class: "spkc-foot-link", onclick: () => {
           halt(); unqueue();
-          if (!tries) { CR.answers[idx] = { said, sec, ok: true }; addScore(5); } else { (CR.answers[idx] ||= { said, sec, ok: false }).fixed = true; addScore(3); }
+          if (!tries) { CR.answers[idx] = { said, sec, ok: true }; addScore(5); if (w.weakId) weakRvLog(w.weakId, true); } else { (CR.answers[idx] ||= { said, sec, ok: false }).fixed = true; addScore(3); }
           passFx({ vol: 0.1 }); addSpokenCount(1); saveCR(); renderCourse();
         } }, "맞게 말했는데 잘못 들었어요") : null,
         extra: altEl,
@@ -9124,12 +9129,19 @@ function shuffleItems(arr) {
 // 무엇을 몇 개 낼지는 서버(/api/review/*)가 정한다. 화면은 고르게 하지 않는다.
 let RV = null, RV_AT = 0, RV_LOADING = false, RV_CHAIN = Promise.resolve();
 let RV_POOL_ASKED = false; // 낱말 은행 미리 채우기를 이번에 이미 부탁했나
+// 배운 문형 가운데 다시 볼 때가 된 것의 수(158). 복습함은 낱말 · 표현만 내서 수업에서 배운 문형을 들고 다니며 복습할 길이 없었음(사용자 지적 12/12).
+// 이제 「오늘 복습」은 배운 문형 문장부터 냄(/api/review/pats). 예전 서버면 0 이라 낱말만 나옴
+let RV_PATS = 0;
+const rvPatItem = (p) => ({ id: p.id, w: p.w, ja: p.w, r: p.r || "", m: p.m || "", kind: "sentence", pat: true, patForm: p.pat || "", patKo: p.pat_ko || "", d: p.d,
+  sit_ko: p.sit_ko || "", say_ko: p.say_ko || "", use_ko: p.use_ko || "", seen: 1, box: 3, right: 0, wrong: 0, mode: "blind", type: "speak", useEx: false, isLongSent: false });
 const RVUI = { tab: "today", open: "" };
 function rvSet(r) { RV = { ...(RV || {}), ...r }; RV_AT = Date.now(); }
 async function rvLoad(force = false) {
   if (RV_LOADING) return;
   if (!force && RV && Date.now() - RV_AT < 20000) return;
   RV_LOADING = true;
+  api("/api/review/pats", { method: "POST", body: JSON.stringify({ peek: true }) })
+    .then((r) => { const n = r.count || 0; if (n !== RV_PATS) { RV_PATS = n; if (currentView === "weak" && VS.phase === "hub") renderWeak(); if (currentView === "home" && S) renderHome(); } }).catch(() => {});
   try { rvSet(await api("/api/review/state", { method: "POST", body: "{}" })); } catch (e) { if (!RV) toast(e.message); }
   RV_LOADING = false;
   if (currentView === "weak" && VS.phase === "hub") renderWeak();
@@ -9141,6 +9153,7 @@ function rvCommit(x) {
   const o = VS.out?.[x.id];
   if (!o || VS.sent?.[x.id]) return;
   VS.sent[x.id] = true;
+  if (x.pat) { const d = x.d, ok = !!o.ok; RV_CHAIN = RV_CHAIN.then(() => patLog([{ d, ok }])); return; } // 배운 문형 문장은 문형 장부에(낱말 간격과 따로)
   const body = JSON.stringify({ id: x.id, ok: !!o.ok });
   RV_CHAIN = RV_CHAIN.then(() => api("/api/review/answer", { method: "POST", body })).then((r) => {
     if (r?.xp != null) { S.xp = r.xp; S.todayXp = r.todayXp; renderTop(); }
@@ -9153,6 +9166,7 @@ function rvMarkWrong(x) {
   if (!prev.ok) return;
   prev.ok = false;
   if (VS.passed > 0) VS.passed--;
+  if (VS.sent?.[x.id] && x.pat) { patLog([{ d: x.d, ok: false }]); return; }
   if (VS.sent?.[x.id]) {
     const body = JSON.stringify({ id: x.id, ok: false, recheck: true });
     RV_CHAIN = RV_CHAIN.then(() => api("/api/review/answer", { method: "POST", body })).catch(() => {});
@@ -9171,7 +9185,7 @@ function rvLeave() {
 function rvPlan(queue) {
   const pool = (RV?.items || []).filter((y) => y.m);
   let k = 0;
-  return queue.map((x) => {
+  const out = queue.map((x) => {
     const useEx = x.kind !== "sentence" && !!x.ex && hasWordInExample(x.ex, x.w);
     const isLongSent = !useEx && isLongSentenceCard(x.w, x.kind);
     // 처음 보는 말은 보고 말하기, 익숙해지면 빈칸, 오래 기억한 말은 한국어만 보고 말하기
@@ -9185,6 +9199,11 @@ function rvPlan(queue) {
     const type = x.seen > 0 && x.m && pool.length >= 6 && ++k % 3 === 0 ? "listen" : "speak";
     return { ...x, useEx, isLongSent, mode, type };
   });
+  // 계속 틀리는 말(158): 세 번 넘게 틀렸고 아직 첫 칸에 머문 말은 말하기 대신 듣고 뜻 고르기로 내고 판의 맨 뒤로 보냄.
+  // 틀리면 다음 날 맨 앞에 다시 나오는 얼개라, 발음(음성 인식) 때문에 못 넘어가는 말 몇 개가 날마다 복습의 앞자리를 차지했음(사용자 지적 12/12).
+  // 듣고 맞히면 칸이 올라가고, 두 칸을 올라간 뒤에는 다시 말하기로 나옴
+  const stuck = (x) => (x.wrong || 0) >= 3 && (x.box || 0) <= 1 && !!x.m && pool.length >= 6;
+  return [...out.filter((x) => !stuck(x)), ...out.filter(stuck).map((x) => ({ ...x, type: "listen" }))];
 }
 // 새 낱말 배우기의 차례(126 사용자 제안, 127 학습법 점검으로 다듬음).
 // 말하는 판: ① 보면서 읽기 ② 그 낱말만 빈칸 ③ 문장을 통째로 가리고, 다 끝나면 ④ 전체를 섞어 통째로 가리고 마지막 확인.
@@ -9249,9 +9268,13 @@ function rvUnrepeat(x) {
 async function startReview(more = 0, silent = false, kind = "", n = 0) {
   VS = { phase: "loading", msg: kind === "new" ? "새 낱말을 준비하는 중" : kind === "bank" ? "추가한 새 낱말을 불러오는 중" : "복습을 준비하는 중" }; renderWeak();
   try {
-    const r = await api("/api/review/today", { method: "POST", body: JSON.stringify({ more, kind, n }) });
+    const [r, pp] = await Promise.all([
+      api("/api/review/today", { method: "POST", body: JSON.stringify({ more, kind, n }) }),
+      !kind && !silent ? api("/api/review/pats", { method: "POST", body: "{}" }).catch(() => null) : null, // 말하는 판에만. 조용히 판은 아래 문형 문제로
+    ]);
     if (VS.phase !== "loading") return; // 기다리다 뒤로 나감
     rvSet(r);
+    const pats = (pp?.pats || []).map(rvPatItem);
     // 조용히 복습: 끝낸 회차의 문형(문법) 문제도 뒤에 몇 개 붙임(최근 회차 것부터 4개까지)
     let gram = [];
     if (silent && !kind) {
@@ -9260,8 +9283,8 @@ async function startReview(more = 0, silent = false, kind = "", n = 0) {
       gram = (g?.items || []).slice(0, 12);
       gram = shuffleItems(gram).slice(0, 4).map((x) => ({ ...x, gram: true, type: "gram", w: x.choices[x.answer], m: x.formula }));
     }
-    if (!r.queue.length && !gram.length) { VS = { phase: "hub" }; toast(kind === "new" ? "새로 배울 낱말이 없어요." : kind === "bank" ? "아직 추가해 둔 새 낱말이 없어요." : kind ? "해당하는 말이 없어요." : "오늘 복습할 것이 없어요!"); return renderWeak(); }
-    VS = { phase: "rv", queue: kind === "new" ? rvPlanNew(r.queue, silent) : [...rvPlan(r.queue), ...gram], i: 0, out: {}, sent: {}, passed: 0, n: 0, retry: false, silent, kind };
+    if (!r.queue.length && !gram.length && !pats.length) { VS = { phase: "hub" }; toast(kind === "new" ? "새로 배울 낱말이 없어요." : kind === "bank" ? "아직 추가해 둔 새 낱말이 없어요." : kind ? "해당하는 말이 없어요." : "오늘 복습할 것이 없어요!"); return renderWeak(); }
+    VS = { phase: "rv", queue: kind === "new" ? rvPlanNew(r.queue, silent) : [...pats, ...rvPlan(r.queue), ...gram], i: 0, out: {}, sent: {}, passed: 0, n: 0, retry: false, silent, kind };
   } catch (e) { toast(e.message); VS = { phase: "hub" }; }
   renderWeak();
 }
@@ -9282,15 +9305,17 @@ function renderReviewBox(root) {
 
   const t = RV.today, c = RV.counts, items = RV.items || [];
   const byId = new Map(items.map((x) => [x.id, x]));
-  const mins = Math.max(1, Math.round((t.count * 15) / 60));
+  const nPat = RV_PATS, nAll = t.count + nPat;
+  const mins = Math.max(1, Math.round((nAll * 15) / 60));
   const hero = el("div", { class: "card idcard vhub-hero" },
     el("div", { class: "id-top" },
-      el("div", {}, el("div", { class: "id-sub" }, "오늘 복습"), el("div", { class: "id-rank" }, t.count ? `${t.count}개 · 약 ${mins}분` : "오늘 복습 끝!")),
+      el("div", {}, el("div", { class: "id-sub" }, "오늘 복습"), el("div", { class: "id-rank" }, nAll ? `${nAll}개 · 약 ${mins}분` : "오늘 복습 끝!"),
+        nPat ? el("div", { class: "id-sub" }, `배운 문형 ${nPat}문장 먼저${t.count ? ` · 낱말 ${t.count}개` : ""}`) : null),
       el("div", { class: "id-streak" }, el("div", { class: "id-sub" }, "오늘 한 것"), el("b", {}, `${t.done}`))),
     el("div", { class: "id-foot", style: "margin-top:8px" },
       el("span", {}, `기다리는 말 ${c.waiting} · 헷갈리는 말 ${c.confusing} · 외운 말 ${c.mastered}`),
       el("span", {}, `한 판에 ${RV.cap}개씩`)));
-  const startB = t.count
+  const startB = nAll
     ? el("button", { class: "primary rv-start", onclick: () => startReview(0) }, "오늘 복습 시작 ▶")
     : c.waiting ? el("button", { class: "secondary rv-start", onclick: () => startReview(10) }, "10개 더 하기") : null;
   // 말할 수도 들을 수도 없는 곳에서: 같은 복습을 눌러서만 하는 판
@@ -9404,7 +9429,7 @@ function reviewRun(root) {
     el("button", { type: "button", class: "rv-prev", disabled: idx === 0, title: "이전 단어의 정답과 해설 보기", onclick: (ev) => { ev.stopPropagation(); go(idx - 1, true); } }, "‹ 이전"),
     el("b", {}, `${idx + 1} / ${q.length}`),
     el("div", { class: "vt-bar" }, el("i", { style: `width:${Math.max(4, Math.round((idx / q.length) * 100))}%` })),
-    el("button", { type: "button", class: "rv-known", title: "복습에서 빼요", onclick: () => { delete VS.out[x.id]; VS.queue = VS.queue.filter((y, k) => k <= idx || y.id !== x.id); rvKnown([x.id], true, () => go(idx + 1)); } }, "이미 아는 말"));
+    x.pat ? null : el("button", { type: "button", class: "rv-known", title: "복습에서 빼요", onclick: () => { delete VS.out[x.id]; VS.queue = VS.queue.filter((y, k) => k <= idx || y.id !== x.id); rvKnown([x.id], true, () => go(idx + 1)); } }, "이미 아는 말"));
 
   if (VS.peek) return rvPeekCard(root, head, x, idx, go);
   if (VS.silent && x.stage === "read") return rvIntroCard(root, head, x, idx, go);
@@ -9418,7 +9443,7 @@ function reviewRun(root) {
   const wRd = jaRd(x.r), tRd = x.useEx ? "" : wRd;
   const wordOk = (t) => x.useEx && mode === "blind" && !x.stage && judgeSpeech(x.w, t, wRd, 78).ok; // 문장을 통째로 가린 복습 카드에서만 그 말만 말해도 통과. 빈칸 카드와 새 낱말 배우기는 문장 전체(126)
   const NEW_STAGE = { read: "① 새 낱말 · 보면서 읽기", cloze: x.useEx ? "② 낱말 빈칸 채워 말하기" : "② 뜻만 보고 말하기", cloze2: "빈칸 한 번 더", blind: x.useEx ? "③ 문장 가리고 말하기" : "③ 뜻만 보고 말하기", final: "④ 마지막 확인" };
-  const stage = VS.retry ? "보고 다시 말하기" : x.stage ? (x.again ? "🔁 다시 · " : x.stage === "cloze2" ? "🔁 " : "") + NEW_STAGE[x.stage] : { open: x.seen ? "보고 말하기" : "새로 들어온 말 · 보고 말하기", cloze: x.isLongSent ? "핵심 빈칸 채워 말하기" : "빈칸 채워 말하기", blind: "한국어만 보고 말하기" }[mode];
+  const stage = VS.retry ? "보고 다시 말하기" : x.pat ? (x.sit_ko ? "배운 문형 · 상황 보고 말하기" : "배운 문형 · 한국어만 보고 말하기") : x.stage ? (x.again ? "🔁 다시 · " : x.stage === "cloze2" ? "🔁 " : "") + NEW_STAGE[x.stage] : { open: x.seen ? "보고 말하기" : "새로 들어온 말 · 보고 말하기", cloze: x.isLongSent ? "핵심 빈칸 채워 말하기" : "빈칸 채워 말하기", blind: "한국어만 보고 말하기" }[mode];
   // 카드 위 한 줄(말·뜻)은 자리를 늘 잡아 둠 → 있는 카드와 없는 카드, 마이크 화면과 결과 화면에서 카드가 같은 자리
   const chip = el("div", { class: "rv-chip-slot" }, x.useEx && x.m
     ? el("div", { class: "vb-word-chip" }, mode === "open"
@@ -9453,14 +9478,29 @@ function reviewRun(root) {
       clearTimeout(VS._late);
       const jf = judgeSpeech(target, said, tRd, 72);
       const jw = wordOk(said);
-      const ok = jf.ok || jw;
+      // 상황 문제(배운 문형): 모범 문장과 달라도 문형을 맞게 골랐으면 통과(156과 같은 잣대)
+      const patPass = !!x.pat && !!x.sit_ko && mode === "blind" && !jf.ok && sitPatOk(x, said);
+      const ok = jf.ok || jw || patPass;
       // 새 낱말 배우기의 연습 단계는 기록하지 않음. 마지막 확인의 첫 답만 기록. 틀린 카드는 두 장 뒤에 다시
       rvRecord(x, ok);
       if (!ok) { rvRepeat(x, idx); rvClozeMore(x, idx); }
       if (ok) addSpokenCount(1);
-      rvResult(root, head, x, { idx, target, said, ok, wordOnly: !jf.ok && jw, go });
+      rvResult(root, head, x, { idx, target, said, ok, wordOnly: !jf.ok && jw, patPass, go });
     },
   });
+  if (x.pat && mode === "blind") {
+    const sub = micCard.querySelector(".spkc-blind-sub"), koEl = micCard.querySelector(".spkc-blind-ko");
+    if (x.sit_ko && sub && koEl) {
+      // 상황과 말할 내용만 보여 줌. 문형 뜻은 붙이지 않음(문형을 고르는 것이 문제)
+      sub.textContent = "⚡ 이 상황에서 뭐라고 말할까요?";
+      koEl.textContent = x.sit_ko;
+      koEl.classList.add("is-sit");
+      if (x.say_ko) koEl.after(el("div", { class: "spkc-sit-say" }, el("b", {}, "말할 내용"), el("span", {}, x.say_ko)));
+    } else if (LANG === "ja" && x.patKo) {
+      const pi = patOf(x.w, [{ pattern: x.patForm, pattern_ko: x.patKo }], true);
+      if (pi && !koHasCue(x.m, pi.ko)) micCard.querySelector(".spkc-prompt-zone .spkc-blind-box")?.before(patChip(pi.ko, true));
+    }
+  }
   micCard.classList.add("spkc-fixed");
   put(root, head, chip, micCard);
 }
@@ -9518,10 +9558,11 @@ function rvResult(root, head, x, r) {
   const luckyB = firstOk && !practice
     ? el("button", { type: "button", class: "spkc-foot-link", onclick: () => { rvMarkWrong(x); toast("내일 다시 나오도록 표시했어요"); r.go(r.idx + 1); } }, "우연히 맞혔어요 · 내일 다시 보기")
     : null;
-  const label = r.ok ? (practice ? (x.stage === "read" ? "✓ 좋아요" : "✓ 통과") : firstOk ? (r.wordOnly || !x.useEx ? "✓ 통과" : "✓ 문장까지 통과!") : "좋아요! 내일 한 번 더 나와요") : r.said ? (x.stage && x.stage !== "read" ? "다시 확인 · 두 장 뒤에 또 나와요" : "다시 확인") : "정답";
+  const mix = x.pat && !r.ok && r.said ? patMixNote(r.target, r.said, x.patKo ? { pattern: x.patForm, pattern_ko: x.patKo } : null, true) : "";
+  const label = r.patPass ? "✓ 문형이 맞아요" : mix ? "문형이 달라요" : r.ok ? (practice ? (x.stage === "read" ? "✓ 좋아요" : "✓ 통과") : firstOk ? (r.wordOnly || !x.useEx ? "✓ 통과" : "✓ 문장까지 통과!") : "좋아요! 내일 한 번 더 나와요") : r.said ? (x.stage && x.stage !== "read" ? "다시 확인 · 두 장 뒤에 또 나와요" : "다시 확인") : "정답";
   if (r.ok) {
     passFx(firstOk ? {} : { vol: 0.1 });
-    VS_AUTO_TIMER = setTimeout(() => { VS_AUTO_TIMER = null; if (VS.phase === "rv" && VS.i === r.idx) r.go(r.idx + 1); }, 2200);
+    VS_AUTO_TIMER = setTimeout(() => { VS_AUTO_TIMER = null; if (VS.phase === "rv" && VS.i === r.idx) r.go(r.idx + 1); }, r.patPass ? 4500 : 2200);
   } else {
     speak(r.target);
   }
@@ -9555,24 +9596,32 @@ function rvResult(root, head, x, r) {
   };
   let card = null;
   const isLongSent = x.isLongSent || (!x.useEx && isLongSentenceCard(r.target, x.kind));
-  const altEl = !r.ok && r.said && isLongSent
-    ? altCard(r.target, r.said, koLine, (v) => {
-        if (v !== "ok_alt") return;
-        rvUnrepeat(x);
-        if (!practice && VS.out[x.id] && !VS.out[x.id].ok) { VS.out[x.id].ok = true; VS.passed++; }
-        addSpokenCount(1);
-        passFx({ vol: 0.1 });
-        if (card?.isConnected) {
-          card.classList.remove("is-bad"); card.classList.add("is-ok");
-          const pill = card.querySelector(".spk-pill");
-          if (pill) { pill.className = "spk-pill ok"; pill.textContent = "✓ 통하는 다른 표현이에요"; }
-        }
-      }, true)
-    : null;
+  const altPass = (text) => {
+    rvUnrepeat(x);
+    if (!practice && VS.out[x.id] && !VS.out[x.id].ok) { VS.out[x.id].ok = true; VS.passed++; if (x.pat && VS.sent?.[x.id]) patLog([{ d: x.d, ok: true }]); }
+    addSpokenCount(1);
+    passFx({ vol: 0.1 });
+    if (card?.isConnected) {
+      card.classList.remove("is-bad"); card.classList.add("is-ok");
+      const pill = card.querySelector(".spk-pill");
+      if (pill) { pill.className = "spk-pill ok"; pill.textContent = text; }
+    }
+  };
+  // 상황 문제를 모범 답과 다르게 말했으면 그 말도 그 상황에서 통하는지 봄(문형 이름만으로 틀렸다고 하지 않음). 그 밖의 긴 문장은 비슷한 표현 판정
+  const altEl = x.pat && x.sit_ko && !r.ok && r.said
+    ? sitAltBox(x, r.said, () => altPass("✓ 통하는 말이에요"))
+    : !r.ok && r.said && isLongSent
+      ? altCard(r.target, r.said, koLine, (v) => { if (v === "ok_alt") altPass("✓ 통하는 다른 표현이에요"); }, true)
+      : null;
   card = speakResultCard({
     ok: r.ok, label, target: r.target, keepBadge: true,
     main: r.ok || !r.said ? sent : pronDiff(r.target, r.said, rRd).node,
-    notes: x.useEx ? (x.exKo ? el("div", { class: "spkc-res-ko" }, x.exKo) : null) : (x.m ? el("div", { class: "spkc-res-ko" }, x.m) : null),
+    notes: x.pat
+      ? el("div", {}, x.m ? el("div", { class: "spkc-res-ko" }, x.m) : null,
+          r.patPass ? el("div", { class: "note good", style: "text-align:center;margin-top:6px" }, "문형을 맞게 골랐어요. 나머지는 모범 문장과 견줘 보세요.") : null,
+          mix ? el("div", { class: "pat-mix" }, (x.sit_ko ? "모범 답과 다른 문형이에요. " : "") + mix.replace("문형이 달라요. ", "")) : null,
+          x.sit_ko && x.use_ko ? el("div", { class: "sit-use" }, el("b", {}, "이럴 때 써요"), el("span", {}, x.use_ko)) : null)
+      : x.useEx ? (x.exKo ? el("div", { class: "spkc-res-ko" }, x.exKo) : null) : (x.m ? el("div", { class: "spkc-res-ko" }, x.m) : null),
     heard: r.ok ? "" : r.said ? "내 말: " + r.said + (parts ? " · 🎤를 누르면 나눠서 연습해요" : "") : "듣고 나서 🎤를 눌러 따라 말해 보세요",
     onNext: () => r.go(r.idx + 1),
     onRetry: parts ? runChunks : () => { clearVocabAutoTimer(); stopSpeak(); VS.retry = true; renderWeak(); },
@@ -9585,6 +9634,7 @@ function rvResult(root, head, x, r) {
       el("button", { type: "button", onclick: () => r.go(r.idx + 1) }, last ? "끝내기 ›" : "다음 ›")),
   });
   card.classList.add("spkc-fixed");
+  if (x.pat && x.sit_ko && altEl) card.classList.add("rv-sit-res"); // 낮은 화면에서 풀이가 모범 문장 자리를 밀어내지 않게(app.css)
   put(root, head, chip, card);
 }
 
