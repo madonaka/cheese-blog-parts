@@ -5814,6 +5814,7 @@ function stepDrills(body, key) {
         el("div", { style: "font-size:34px;line-height:1" }, "📝"),
         el("b", { style: "display:block;font-size:18px;margin:8px 0 10px" }, `주간 시험 · ${list.length}문제`),
         el("div", { class: "note", style: "text-align:left;line-height:1.75" },
+          CR.pkg.fromWeek ? el("div", {}, "· 문제는 이번 주 수업에서 말해 본 문장에서 나와요.") : null,
           el("div", {}, `· 한국어를 보고 ${LNAME}로 말해요. 마이크는 문제마다 저절로 켜져요.`),
           el("div", {}, "· 말을 멈추면 바로 채점하고, 맞히면 저절로 다음 문제로 넘어가요."),
           el("div", {}, "· 틀리면 어디가 달랐는지 보여 줘요. 짧게 나눠 차례로 다시 말하거나, 잘못 들은 것이면 맞은 것으로 넘길 수 있어요."),
@@ -6083,6 +6084,22 @@ function chainItems(chains) {
   });
   return items;
 }
+// 마무리(154): 사슬마다 한 문장을 골라, 앞 문장 없이 한국어만 보고 말해 봄.
+// 사슬은 앞 문장을 띄워 놓고 한 군데만 바꿔 말하는 것이라 문형 꼬리가 늘 눈앞에 있음 → 다 맞혀도 주간 시험(한국어만 보고 말하기)에서는 떠오르지 않았음(사용자 지적 12/12)
+function coldItems(items) {
+  const by = new Map();
+  for (const x of items) if (x.chain) (by.get(x.chain) || by.set(x.chain, []).get(x.chain)).push(x);
+  const len = (x) => (LANG === "en" ? String(x.ja).trim().split(/\s+/).length * 2.5 : normJaStr(x.ja).length);
+  const picks = [];
+  for (const steps of by.values()) {
+    if (steps.length < 2) continue;
+    // 가운데 문장(보고 말한 바탕 문장과 방금 말한 마지막 문장은 피함). 너무 길면 한 칸 앞 문장
+    let k = Math.min(steps.length - 1, Math.max(1, Math.floor(steps.length / 2)));
+    while (k > 1 && len(steps[k]) > 24) k--;
+    picks.push(steps[k]);
+  }
+  return picks.map((x, i) => ({ ja: x.ja, ko: x.ko, reading: x.reading, tag: x.tag, ord: x.ord, stage: "blind", cold: true, coldNo: i + 1, coldN: picks.length }));
+}
 function stepCourseBlitz(body) {
   clearTimeout(CR_LES_TIMER);
   const p = CR.pkg;
@@ -6091,6 +6108,7 @@ function stepCourseBlitz(body) {
   if (!p.test && fresh && !CR.blitzOld) {
     if (p.chains?.chains?.length) {
       const items = chainItems(p.chains.chains);
+      items.push(...coldItems(items));
       CR.blitz = { spiral: true, chainMode: true, target: items.length, chunkSize: 5, nextSetNo: 2, items, i: 0, passed: 0, streak: 0, bestStreak: 0, wrong: [], missedMap: {}, scored: [], mode: "main", done: false, reported: false, started: Date.now() };
       saveCR();
     } else {
@@ -6223,7 +6241,9 @@ function stepCourseBlitz(body) {
   const setTag = it.setNo ? `세트 ${it.setNo}` : (it.tag || "");
   const tagPill = it.tag && /^(단어장|확장|🏷|✨)/.test(it.tag) ? ` · ${it.tag}` : "";
   const inChain = !!B.chainMode && B.mode === "main" && !!it.chain;
-  const stageLabel = inChain
+  const stageLabel = it.cold && B.mode === "main"
+    ? `마무리 ${it.coldNo}/${it.coldN} · 한국어만 보고 말하기`
+    : inChain
     ? `${it.tag ? it.tag + " · " : ""}${it.stepNo}/${it.stepN} · ${it.stepNo === 1 ? "바탕 문장" : "바꿔 말하기"}`
     : ({
         open: "1단계 · 보고, 가리고 말하기",
@@ -6458,7 +6478,28 @@ function showGraded(body, items, isTest) {
         el("div", { class: "model", lang: LANG }, x.fix || it.expected, " ", sp), x.why_ko ? el("div", { class: "note tip" }, x.why_ko) : null);
     }),
     isTest && !pass
-      ? el("button", { class: left.length ? "secondary" : "primary", style: "width:100%;margin-top:8px", onclick: () => { CR.i = 0; CR.answers = []; CR.graded = null; CR.redo = null; CR.tfix = null; CR.tfixed = null; CR_TEST_AUTO = true; saveCR(); renderCourse(); } }, "시험 다시 보기")
+      ? el("button", { class: left.length ? "secondary" : "primary", style: "width:100%;margin-top:8px", onclick: async () => {
+          // 예전 방식으로 만든 시험(새로 지은 문장)은 이번 주에 말해 본 문장으로 다시 만들어서 봄(154). 못 만들면 같은 문제로 다시.
+          // 서버가 그렇게 낼 줄 알 때만(fromWeekOk) 다시 만들라고 함: 모르는 서버에 시키면 또 새로 지은 문장이 나옴
+          const day = CR.day;
+          if (!CR.pkg.fromWeek) {
+            put(body, el("div", { class: "card" }, thinkingEl("시험을 준비하는 중")));
+            try {
+              let r = await api("/api/course/package", { method: "POST", body: JSON.stringify({ n: day }) });
+              if (r.fromWeekOk && !r.pkg?.fromWeek) {
+                put(body, el("div", { class: "card" }, thinkingEl("이번 주에 말해 본 문장으로 시험을 다시 만드는 중 (20초쯤)")));
+                r = await api("/api/course/package", { method: "POST", body: JSON.stringify({ n: day, regen: true }) });
+              }
+              if (!CR || CR.day !== day) return;
+              if (r.pkg?.fromWeek) {
+                CR = { key: S.course.key, day, step: 0, score: 0, pkg: r.pkg, review: r.review, plan: r.plan, i: 0, answers: [], graded: null, sv: 3 };
+                saveCR(); renderCourse();
+                return;
+              }
+            } catch (e) { if (!CR || CR.day !== day) return; }
+          }
+          CR.i = 0; CR.answers = []; CR.graded = null; CR.redo = null; CR.tfix = null; CR.tfixed = null; CR_TEST_AUTO = true; saveCR(); renderCourse();
+        } }, "시험 다시 보기")
       : el("button", { class: left.length ? "secondary" : "primary", style: "width:100%;margin-top:8px", onclick: nextStep }, left.length ? "다시 말하기 건너뛰고 다음" : "다음"));
 }
 
@@ -6599,8 +6640,10 @@ function stepEnDayReview(body, list) {
   }
   const at = CR.i, idx = CR.queue[at], w = list[idx];
   const tries = CR.tries[idx] || 0;
+  // 앞 수업의 문형 문장(w.pat = 그 수업의 문형, 154): 길이와 상관없이 뜻만 보고 말함. 빈칸으로 내면 문형 꼬리가 그대로 보여서 문형을 떠올리는 연습이 안 됨
+  const patKeys = w.pat ? extractPatternKeys(w.pat) : [];
   const useCloze = hasWordInExample(w.example_ja, w.ja);
-  const isLongSent = !useCloze && isLongSentenceCard(w.ja, w.kind);
+  const isLongSent = !useCloze && !w.pat && isLongSentenceCard(w.ja, w.kind);
   const target = useCloze ? w.example_ja : w.ja;
   const targetRd = useCloze ? "" : jaRd(w.reading);
   const retry = !!CR.revRetry;
@@ -6627,7 +6670,7 @@ function stepEnDayReview(body, list) {
     koOrder: useCloze ? enOrdOf(w.example_ja) : "",
     maskMode: mode,
     forceBlank: useCloze ? w.ja : "",
-    keys: useCloze ? [w.ja] : [],
+    keys: useCloze ? [w.ja] : patKeys,
     limit: 0,
     cleanStage: true,
     autoPlayAudio: false,
@@ -6690,9 +6733,9 @@ function stepEnDayReview(body, list) {
         ok,
         label: ok ? "✓ 좋아요!" : said ? "다시 확인" : "정답",
         target,
-        top: isLongSent ? null : el("div", { class: "spkc-top-slot" }, el("div", { class: "vb-word-chip" }, el("span", { class: "vbw-tag" }, "오늘의 말"), el("b", {}, w.ja), el("span", { class: "vbw-m" }, w.meaning_ko))),
+        top: isLongSent || w.pat ? null : el("div", { class: "spkc-top-slot" }, el("div", { class: "vb-word-chip" }, el("span", { class: "vbw-tag" }, "오늘의 말"), el("b", {}, w.ja), el("span", { class: "vbw-m" }, w.meaning_ko))),
         main: ok || !said ? sent : pronDiff(target, said, targetRd).node,
-        notes: (useCloze && w.example_ko) || (isLongSent && w.meaning_ko) ? el("div", { class: "spkc-res-ko" }, useCloze ? w.example_ko : w.meaning_ko) : null,
+        notes: (useCloze && w.example_ko) || ((isLongSent || w.pat) && w.meaning_ko) ? el("div", { class: "spkc-res-ko" }, useCloze ? w.example_ko : w.meaning_ko) : null,
         heard: ok ? "" : said ? "내 말: " + said + (parts ? " · 🎤를 누르면 나눠서 연습해요" : "") : "듣고 나서 🎤를 눌러 따라 말해 보세요",
         onNext: () => { halt(); renderCourse(); },
         // 바로 다시 말하기: 끝에 다시 나오게 해 둔 것은 빼고 이 자리에서 보고 말함(긴 일본어 문장은 토막 연습)
