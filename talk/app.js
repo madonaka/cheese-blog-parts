@@ -2295,7 +2295,7 @@ function growPractice(host, { target, reading = "", ko = "", pre = [], post = []
       target: p, reading: rd, ko: n > 1 ? "" : ko,
       stageLabel: `보고 따라 말하기 ${i + 1} / ${steps}`,
       maskMode: "open", limit: 0, cleanStage: true,
-      autoPlayAudio: !again, autoMic: again, quietStop: 2600,
+      autoPlayAudio: !again, micAfterAudio: true, autoMic: again, quietStop: 2600,
       passCheck: (t) => judgeSpeech(p, t, rd, 72).ok,
       onDone: (said) => {
         const j = judgeSpeech(p, said, rd, 72);
@@ -2323,7 +2323,7 @@ function growPractice(host, { target, reading = "", ko = "", pre = [], post = []
       target, reading, ko,
       stageLabel: seeing ? "보면서 전체 문장 말하기" : `가리고 전체 문장 말하기 ${steps} / ${steps}`,
       maskMode: "open", coverOnSpeak: !seeing, limit: 0, cleanStage: true,
-      autoPlayAudio: !seeing, autoMic: seeing, quietStop: 3000,
+      autoPlayAudio: !seeing, micAfterAudio: true, autoMic: seeing, quietStop: 3000,
       passCheck: (t) => judgeSpeech(target, t, reading, base).ok,
       onDone: (said) => {
         const j = judgeSpeech(target, said, reading, base);
@@ -4275,7 +4275,7 @@ function mountKaraoke(hostEl, text, { reading = "", keys = [], maskMode = "open"
 }
 
 // 스픽 스타일 실시간 스피킹 드릴 카드 (3단계 가림 + 실시간 파란 카라오케 + 시안 일치 클린 레이아웃 + 녹음 취소/재시도)
-function speakDrillCard({ target, reading = "", ko = "", stageLabel = "", maskMode = "open", keys = [], forceBlank = "", limit = 5, onDone, autoPlayAudio = false, showAvatar = true, onMicStart = null, onPeekHint = null, cleanStage = false, onPrev = null, onSkip = null, canPrev = false, passCheck = null, autoMic = false, koOrder = "", coverOnSpeak = false, quietStop = 0 }) {
+function speakDrillCard({ target, reading = "", ko = "", stageLabel = "", maskMode = "open", keys = [], forceBlank = "", limit = 5, onDone, autoPlayAudio = false, showAvatar = true, onMicStart = null, onPeekHint = null, cleanStage = false, onPrev = null, onSkip = null, canPrev = false, passCheck = null, autoMic = false, koOrder = "", coverOnSpeak = false, quietStop = 0, micAfterAudio = false }) {
   const sentHost = el("div");
   const kar = mountKaraoke(sentHost, target, { reading, keys, maskMode, forceBlank });
   const pill = el("span", { class: "spk-pill" }, "🎤 눌러서 말하기");
@@ -4433,7 +4433,13 @@ function speakDrillCard({ target, reading = "", ko = "", stageLabel = "", maskMo
   skipB.onclick = () => { clearTimeout(qTimer); if (rec) rec.abort(); finish("", null, false); };
 
   if (autoMic) setTimeout(() => { if (!doneFired && !recording && !rec && SR) startMic(); }, 80); // 「다시 말하기」를 누른 직후: 마이크를 다시 누르지 않아도 바로 들음
-  else if (autoPlayAudio) setTimeout(() => { if (!doneFired && !recording) { avatarB?.setMood("ask"); speak(target, { btn: listenB }); } }, 220);
+  // micAfterAudio(153): 모범 소리를 다 들려준 뒤 마이크를 저절로 켬(🎤 를 누르지 않아도 됨). 그사이 다시 듣기 · 힌트 · 직접 입력을 건드렸거나 다른 화면으로 갔으면 켜지 않음
+  else if (autoPlayAudio) setTimeout(() => { if (!doneFired && !recording) { avatarB?.setMood("ask"); speak(target, { btn: listenB, onEnd: micAfterAudio ? () => setTimeout(() => { if (!micAuto || !micB.isConnected || doneFired || recording || rec || !SR) return; try { startMic(); } catch {} }, 350) : null }); } }, 220);
+  let micAuto = micAfterAudio;
+  if (micAfterAudio) {
+    [listenB, slowB, hintB, typeToggle].forEach((b) => b?.addEventListener("pointerdown", () => { micAuto = false; }));
+    typed.addEventListener("focus", () => { micAuto = false; });
+  }
 
   if (cleanStage) {
     const isBlind = maskMode === "blind";
@@ -5866,7 +5872,9 @@ function testFixCard(body, list) {
     const j = judgeSpeech(d.ja, mine, reading);
     const guide = el("div", { class: "les-guide" },
       el("span", { class: "les-tag" }, "어디가 달랐나"),
-      el("p", {}, "🎤를 누르면 짧게 나눠서 차례로 다시 말해요. ▶는 다음 문제로 넘어가요."));
+      el("p", {}, "정답을 듣고 나면 짧게 나눠서 다시 말해요. ▶는 다음 문제로 넘어가요."));
+    let touched = false;
+    const startGo = () => { halt(); F.ph = "go"; saveCR(); renderCourse(); };
     const sent = el("div");
     if (!mine) mountKaraoke(sent, d.ja, { reading, maskMode: "open" }).revealAll(false);
     const res = speakResultCard({
@@ -5876,23 +5884,29 @@ function testFixCard(body, list) {
       main: mine ? pronDiff(d.ja, mine, reading).node : sent,
       notes: el("div", { class: "spkc-res-ko" }, d.ko),
       heard: mine ? "내 말: " + mine : "",
-      onRetry: () => { halt(); F.ph = "go"; saveCR(); renderCourse(); },
+      onRetry: startGo,
       onNext: next,
+      onTouch: () => { touched = true; clearTimeout(CR_LES_TIMER); },
       // 발음은 맞았는데 받아 적기가 틀린 경우: 맞은 것으로 치고 넘어감(채점에는 모범 답이 감)
       misLink: mine ? el("button", { type: "button", class: "spkc-foot-link", onclick: () => { (CR.answers[i] ||= { said: mine, sec: 99 }).pass = true; passFx({ vol: 0.1 }); addSpokenCount(1); next(); } }, "맞게 말했는데 잘못 들었어요 · 정답으로 넘어가기") : null,
       nextTitle: "다시 말하지 않고 " + nextLabel.replace(" ›", ""),
     });
     put(body, head, guide, res);
-    speak(d.ja);
+    // 정답 소리가 끝나면 저절로 다시 말하기로 넘어감(🎤 를 누르지 않아도 됨, 153). 화면을 건드리면 멈추고 기다림
+    speak(d.ja, { onEnd: () => {
+      if (touched || !res.isConnected) return;
+      CR_LES_TIMER = setTimeout(() => { if (!touched && res.isConnected && currentView === "course" && !COURSE_AWAY) startGo(); }, 1200);
+    } });
     return;
   }
   const split = growParts(d.ja, reading).groups.length > 1;
   const guide = el("div", { class: "les-guide" },
     el("span", { class: "les-tag" }, split ? "조금씩 늘려 말하기" : "다시 말하기"),
     el("p", {}, split ? "앞에서부터 조금씩 늘려 가며 따라 말해요. 마지막에만 가리고 전체를 말해요." : "먼저 보면서 따라 말하고, 그다음에 가리고 말해요."));
+  // 「어디가 달랐나」 화면이 저절로 넘어가므로, 잘못 들은 것으로 넘기는 길을 여기에도 둠
   const nav = el("div", { class: "les-nav" },
-    el("span", {}),
-    el("button", { type: "button", onclick: next }, "다시 말하지 않고 " + nextLabel));
+    mine && !CR.answers[i]?.pass ? el("button", { type: "button", onclick: () => { (CR.answers[i] ||= { said: mine, sec: 99 }).pass = true; passFx({ vol: 0.1 }); addSpokenCount(1); next(); } }, "맞게 말했는데 잘못 들었어요") : el("span", {}),
+    el("button", { type: "button", onclick: next }, nextLabel));
   growPractice(body, {
     target: d.ja, reading, ko: d.ko, pre: [head, guide], post: [nav], base: 75,
     onFinish: (q) => {
