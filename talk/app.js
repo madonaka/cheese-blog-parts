@@ -1933,6 +1933,28 @@ function enNameTokens(target) {
 //   "この書類に なまえをかって 名前を書いてください" → 가운데 덩이를 덜어 냄(틀린 데부터 다시 말함)
 // 덜어 내는 것은 한 덩이뿐이고 2낱말(일본어는 2글자) 이상이어야 함. 남은 말은 예전과 똑같은 잣대로 채점하므로 느슨해지지 않음
 let JUDGE_FIX_MEMO = { k: "", v: null };
+// 문장 끝이 부정인지(〜ない · 〜ません · 〜なかった). 뒤에 붙는 설명의 ん/の · です/だ · 끝 조사까지 봄:
+// 「〜ないんです」「〜ないのです」「〜ないんだ」「〜ませんでした」「〜ないですよね」 모두 부정(사용자 지적 12/13: ないんです 를 긍정으로 봐서 ないです 와 「긍정과 부정이 달라요」).
+// 겉모양만 봄: ざるを得ない · しかない · わけにはいかない · わけではない 는 뜻과 상관없이 양쪽 다 「ない 끝」이라 같게 판정됨
+const JA_NEG_END_RE = /(ない|ません|なかった)(ん|の)?(です|でした|だ|だった|でしょう|だろう)?(よね|かな|か|よ|ね|わ)?$/;
+const JA_GODAN_A = { き: "か", ぎ: "が", し: "さ", ち: "た", に: "な", び: "ば", み: "ま", り: "ら", い: "わ" };
+// 부정 끝을 보통체 「〜ない / 〜なかった」(물음이면 뒤에 か)로 맞춘 후보들. 끝만 다른 같은 부정(いかないです · いかないんです · いきません)을 같은 문장으로 견주려고 씀.
+// 〜ません 은 줄기만으로 1단/5단을 모르므로 두 활용을 다 후보로 냄(行きません → 行きない · 行かない). 같은 줄기의 활용이라 다른 말을 통과시키지는 않음
+function jaNegCanon(s) {
+  const m = String(s || "").match(/^(.*?)(ない|なかった|ませんでした|ません)(?:ん|の)?(です|でした|だ|だった)?(よね|かな|か|よ|ね|わ)?$/);
+  if (!m) return [];
+  let [, pre, core, cop, tail] = m;
+  const past = core === "なかった" || core === "ませんでした" || cop === "でした" || cop === "だった";
+  const q = tail === "か" || tail === "かな" ? "か" : "";
+  const end = (past ? "なかった" : "ない") + q;
+  pre = pre.replace(/じゃ(あり)?$/, "では$1"); // じゃない · じゃありません ↔ ではない
+  if (core === "ない" || core === "なかった") return [pre + end];
+  if (/あり$/.test(pre)) return [pre.slice(0, -1 * "あり".length) + end];
+  const out = [pre + end];
+  const last = pre.slice(-1);
+  if (JA_GODAN_A[last]) out.push(pre.slice(0, -1) + JA_GODAN_A[last] + end);
+  return out;
+}
 function judgeSpeech(target, said, reading = "", base = 75) {
   const r = judgeSpeechRaw(target, said, reading, base);
   if (r.ok) return r;
@@ -1953,13 +1975,13 @@ function judgeRepaired(target, said, reading, base) {
   const lens = [];
   for (let L = lo; L <= hi; L++) lens.push(L);
   lens.sort((x, y) => Math.abs(x - extra) - Math.abs(y - extra));
-  const jaNegEnd = !en && /(ない|ません|なかった)(です|でした|か|よ|ね)?$/.test(normJaStr(said));
+  const jaNegEnd = !en && JA_NEG_END_RE.test(normJaStr(said));
   for (const L of lens) {
     for (let i = 0; i + L <= n; i++) {
       if (Date.now() > until) return null;
       const cand = [...units.slice(0, i), ...units.slice(i + L)].join(en ? " " : "");
       // 일본어 부정으로 끝낸 발화(おいしくない·ではありません 등)의 일부를 도려내 긍정 문장으로 통과시키는 오판 차단
-      if (jaNegEnd && !/(ない|ません|なかった)(です|でした|か|よ|ね)?$/.test(normJaStr(cand))) continue;
+      if (jaNegEnd && !JA_NEG_END_RE.test(normJaStr(cand))) continue;
       const r = judgeSpeechRaw(target, cand, reading, base);
       if (r.ok) return { ...r, fixed: true };
     }
@@ -2012,8 +2034,8 @@ function judgeSpeechRaw(target, said, reading = "", base = 75) {
   if (reading) tries.push({ t: [...strip(reading)], h: [...applyReadings(said, map)], kanjiAware: true });
   const rawT = normJaRaw(target), rawH = normJaRaw(said);
   const strT = strip(target), strH = strip(said);
-  const negEndRe = /(ない|ません|なかった)(です|でした|か|よ|ね)?$/;
-  const negMismatch = negEndRe.test(reading ? strip(reading) : strT) !== negEndRe.test(strH);
+  const negT = JA_NEG_END_RE.test(reading ? strip(reading) : strT), negH = JA_NEG_END_RE.test(strH);
+  const negMismatch = negT !== negH;
   if (rawT !== strT || rawH !== strH) tries.push({ t: [...rawT], h: [...rawH], kanjiAware: true });
   tries.push({ t: [...strT], h: [...strH], kanjiAware: true });
   // 문장 끝 말투(〜ている↔〜ています 등)만 다른 경우 동치 트라이 추가(6자 이상 문장, 뜻·시제 동일 시만)
@@ -2022,6 +2044,12 @@ function judgeSpeechRaw(target, said, reading = "", base = 75) {
   if (reading) {
     const rStr = strip(reading), rPolT = jaNormalizePoliteEnd(rStr), rPolH = jaNormalizePoliteEnd(applyReadings(said, map));
     if (rPolT !== rStr || rPolH !== applyReadings(said, map)) tries.push({ t: [...rPolT], h: [...rPolH], kanjiAware: true });
+  }
+  // 둘 다 부정으로 끝나면 끝맺음(〜ないです · 〜ないんです · 〜ません)을 보통체로 맞춘 트라이도 더함
+  if (negT && negH) {
+    const pairs = [[strT, strH]];
+    if (reading) pairs.push([strip(reading), applyReadings(said, map)]);
+    for (const [a, b] of pairs) for (const ca of jaNegCanon(a)) for (const cb of jaNegCanon(b)) if (ca !== a || cb !== b) tries.push({ t: [...ca], h: [...cb], kanjiAware: true });
   }
   let best = null;
   const isKanji = (c) => /[一-鿿㐀-䶿々]/.test(c);
