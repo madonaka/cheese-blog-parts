@@ -6277,23 +6277,35 @@ function testFixCard(body, list) {
   const i = F.i, d = list[i];
   const reading = d.reading || "";
   const halt = () => { clearTimeout(CR_LES_TIMER); stopSpeak(); stopMyAudio(); if (rec) { try { rec.abort(); } catch {} } };
-  const next = () => { halt(); CR.tfix = null; CR_TEST_AUTO = true; saveCR(); renderCourse(); };
+  const next = () => {
+    halt();
+    if (F.ret != null && F.ret !== i) { CR.tfix = { i: F.ret }; saveCR(); renderCourse(); return; }
+    CR.tfix = null; CR_TEST_AUTO = true; saveCR(); renderCourse();
+  };
   const mine = CR.answers[i]?.said || "";
   const rt = CR.testRetry;
   const rtPos = rt ? Math.max(0, rt.at - 1) : i;
   const rtLen = rt ? rt.q.length : list.length;
   const head = el("div", { class: "les-head" },
-    el("div", { class: "les-formula" }, el("b", {}, rt ? `보충 시험 ${rtPos + 1} / ${rtLen}` : `주간 시험 ${i + 1} / ${list.length}`), el("span", {}, F.ph === "go" ? "틀린 문장 다시 말하기" : "틀린 문장")),
+    el("div", { class: "les-formula" }, el("b", {}, F.ret != null ? `앞선 틀린 문장 (${i + 1}번)` : rt ? `보충 시험 ${rtPos + 1} / ${rtLen}` : `주간 시험 ${i + 1} / ${list.length}`), el("span", {}, F.ph === "go" ? "틀린 문장 다시 말하기" : "틀린 문장")),
     el("div", { class: "les-dots" }, Array.from({ length: rtLen }, (_, j) => el("i", { class: j < rtPos ? "ok" : j === rtPos ? "now" : "" }))));
-  const nextLabel = rtPos + 1 < rtLen ? "다음 문제 ›" : (rt ? "합산 채점 ›" : "채점 ›");
+  const nextLabel = F.ret != null ? "원래 문제로 ›" : rtPos + 1 < rtLen ? "다음 문제 ›" : (rt ? "합산 채점 ›" : "채점 ›");
+  // 이전에 틀렸던 문장 인덱스(뒤로 가서 설명 다시 보기용)
+  const prevWrongIdx = (() => {
+    const order = rt ? rt.q.slice(0, rt.q.indexOf(i)) : Array.from({ length: i }, (_, k) => k);
+    for (let k = order.length - 1; k >= 0; k--) {
+      const a = CR.answers[order[k]];
+      if (a && !a.ok && !a.pass) return order[k];
+    }
+    return -1;
+  })();
   body.className = "step-fill-body les-fill";
   if (F.ph !== "go") {
     const j = judgeSpeech(d.ja, mine, reading);
     const mix = patMixNote(d.ja, mine, d.pat_ko ? { pattern: d.pat, pattern_ko: d.pat_ko } : null);
     const guide = el("div", { class: "les-guide" },
       el("span", { class: "les-tag" }, "어디가 달랐나"),
-      el("p", {}, "정답을 듣고 나면 짧게 나눠서 다시 말해요. ▶는 다음 문제로 넘어가요."));
-    let touched = false;
+      el("p", {}, "설명을 충분히 읽은 뒤, 🎤를 눌러 다시 말하거나 ▶로 다음 문제로 넘어가세요."));
     const startGo = () => { halt(); F.ph = "go"; saveCR(); renderCourse(); };
     const sent = el("div");
     if (!mine) mountKaraoke(sent, d.ja, { reading, maskMode: "open" }).revealAll(false);
@@ -6306,27 +6318,28 @@ function testFixCard(body, list) {
       heard: mine ? "내 말: " + mine : "",
       onRetry: startGo,
       onNext: next,
-      onTouch: () => { touched = true; clearTimeout(CR_LES_TIMER); },
+      onTouch: () => clearTimeout(CR_LES_TIMER),
       // 발음은 맞았는데 받아 적기가 틀린 경우: 맞은 것으로 치고 넘어감(채점에는 모범 답이 감)
-      misLink: mine ? el("button", { type: "button", class: "spkc-foot-link", onclick: () => { (CR.answers[i] ||= { said: mine, sec: 99 }).pass = true; passFx({ vol: 0.1 }); addSpokenCount(1); next(); } }, "맞게 말했는데 잘못 들었어요 · 정답으로 넘어가기") : null,
-      nextTitle: "다시 말하지 않고 " + nextLabel.replace(" ›", ""),
+      misLink: mine && !CR.answers[i]?.pass ? el("button", { type: "button", class: "spkc-foot-link", onclick: () => { (CR.answers[i] ||= { said: mine, sec: 99 }).pass = true; passFx({ vol: 0.1 }); addSpokenCount(1); next(); } }, "맞게 말했는데 잘못 들었어요 · 정답으로 넘어가기") : null,
+      nextTitle: F.ret != null ? "원래 문제로 돌아가기" : "다시 말하지 않고 " + nextLabel.replace(" ›", ""),
     });
-    put(body, head, guide, res);
-    // 정답 소리가 끝나면 저절로 다시 말하기로 넘어감(🎤 를 누르지 않아도 됨, 153). 화면을 건드리면 멈추고 기다림
-    speak(d.ja, { onEnd: () => {
-      if (touched || !res.isConnected) return;
-      // 문형을 견주는 글이 있으면 읽을 틈을 더 줌
-      CR_LES_TIMER = setTimeout(() => { if (!touched && res.isConnected && currentView === "course" && !COURSE_AWAY) startGo(); }, mix ? 4500 : 1200);
-    } });
+    const expNav = el("div", { class: "les-nav" },
+      prevWrongIdx >= 0
+        ? el("button", { type: "button", onclick: () => { halt(); CR.tfix = { i: prevWrongIdx, ret: F.ret ?? i }; saveCR(); renderCourse(); } }, "‹ 앞 틀린 문장")
+        : el("span", {}),
+      el("button", { type: "button", onclick: next }, nextLabel));
+    put(body, head, guide, res, expNav);
+    // 정답 소리만 들려주고 자동으로 넘어가지 않음(설명을 읽은 뒤 사용자가 🎤 또는 ▶ 를 눌러 이동, #157)
+    speak(d.ja);
     return;
   }
   const split = growParts(d.ja, reading).groups.length > 1;
+  const backToExplain = () => { halt(); delete F.ph; saveCR(); renderCourse(); };
   const guide = el("div", { class: "les-guide" },
     el("span", { class: "les-tag" }, split ? "조금씩 늘려 말하기" : "다시 말하기"),
     el("p", {}, split ? "앞에서부터 조금씩 늘려 가며 따라 말해요. 마지막에만 가리고 전체를 말해요." : "먼저 보면서 따라 말하고, 그다음에 가리고 말해요."));
-  // 「어디가 달랐나」 화면이 저절로 넘어가므로, 잘못 들은 것으로 넘기는 길을 여기에도 둠
   const nav = el("div", { class: "les-nav" },
-    mine && !CR.answers[i]?.pass ? el("button", { type: "button", onclick: () => { (CR.answers[i] ||= { said: mine, sec: 99 }).pass = true; passFx({ vol: 0.1 }); addSpokenCount(1); next(); } }, "맞게 말했는데 잘못 들었어요") : el("span", {}),
+    el("button", { type: "button", onclick: backToExplain }, "‹ 설명 다시 보기"),
     el("button", { type: "button", onclick: next }, nextLabel));
   growPractice(body, {
     target: d.ja, reading, ko: d.ko, pre: [head, guide], post: [nav], base: 75,
@@ -6340,7 +6353,7 @@ function testFixCard(body, list) {
       mountKaraoke(sent, d.ja, { reading, maskMode: "open" }).revealAll(ok);
       const res = speakResultCard({
         ok,
-        label: ok ? "✓ 좋아요!" : said ? (q.why || "다시 확인") : "정답",
+        label: ok ? "✓ 좋아요! ▶를 눌러 다음으로" : said ? (q.why || "다시 확인") : "정답",
         target: d.ja,
         main: ok || !said ? sent : pronDiff(d.ja, said, reading).node,
         notes: el("div", { class: "spkc-res-ko" }, d.ko),
@@ -6352,7 +6365,6 @@ function testFixCard(body, list) {
         nextTitle: "다음 문제",
       });
       put(body, head, guide, res, nav);
-      if (ok) CR_LES_TIMER = setTimeout(() => { if (res.isConnected && currentView === "course" && !COURSE_AWAY) next(); }, 1200);
     },
   });
 }
@@ -7085,20 +7097,49 @@ function redoCard(body, items) {
   const model = g.fix || it.expected;
   const modelReading = g.fix_reading || it.reading || "";
   const halt = () => { clearTimeout(CR_LES_TIMER); stopSpeak(); stopMyAudio(); if (rec) { try { rec.abort(); } catch {} } };
-  const go = (n) => { halt(); R2.i = Math.max(0, n); saveCR(); renderCourse(); };
+  const go = (n) => { halt(); R2.i = Math.max(0, n); delete R2.goAt; saveCR(); renderCourse(); };
   const mine = CR.answers[i]?.said || "";
+  const last = at + 1 >= R2.q.length;
   const head = el("div", { class: "les-head" },
     el("div", { class: "les-formula" }, el("b", {}, "틀린 문장 다시 말하기"), el("span", {}, `${at + 1} / ${R2.q.length}`)),
     el("div", { class: "les-dots" }, R2.q.map((_, j) => el("i", { class: j < at ? "ok" : j === at ? "now" : "" }))));
+  body.className = "step-fill-body les-fill";
+  // 1단계: 틀린 이유 설명을 먼저 천천히 읽고, 사용자가 직접 🎤를 눌러야 다시 말하기 시작(자동 넘김 없음, #157)
+  if (R2.goAt !== at) {
+    const startPractice = () => { halt(); R2.goAt = at; saveCR(); renderCourse(); };
+    const guide = el("div", { class: "les-guide" },
+      el("span", { class: "les-tag" }, "어디가 달랐나"),
+      el("p", {}, g.why_ko || "정답 문장과 내 답을 비교해 본 뒤, 🎤를 눌러 다시 말해 보세요.",
+        mine ? el("span", { class: "les-mine", lang: LANG }, "내 답: " + mine) : null));
+    const nav = el("div", { class: "les-nav" },
+      el("button", { type: "button", disabled: at === 0, onclick: () => go(at - 1) }, "‹ 이전 문장"),
+      el("button", { type: "button", onclick: () => go(at + 1) }, last ? "결과로 ›" : "다음 문장 ›"));
+    const sent = el("div");
+    if (!mine) mountKaraoke(sent, model, { reading: modelReading, maskMode: "open" }).revealAll(false);
+    const res = speakResultCard({
+      ok: false,
+      label: R2.done?.[i] ? "✓ 다시 말하기 완료 · 설명 확인" : "설명을 읽고 🎤를 눌러 다시 말하기",
+      target: model,
+      main: mine ? pronDiff(model, mine, modelReading).node : sent,
+      notes: el("div", { class: "spkc-res-ko" }, it.prompt),
+      heard: mine ? "내 말: " + mine : "",
+      onRetry: startPractice,
+      onNext: () => go(at + 1),
+      nextTitle: last ? "결과 보기" : "다음 문장",
+    });
+    put(body, head, guide, res, nav);
+    speak(model);
+    return;
+  }
   const split = growParts(model, modelReading).groups.length > 1;
+  const backToExplain = () => { halt(); delete R2.goAt; saveCR(); renderCourse(); };
   const guide = el("div", { class: "les-guide" },
     el("span", { class: "les-tag" }, split ? "조금씩 늘려 말하기" : "다시 말하기"),
     el("p", {}, g.why_ko || (split ? "앞에서부터 조금씩 늘려 가며 따라 말해요. 마지막에만 가리고 전체를 말해요." : "먼저 보면서 따라 말하고, 그다음에 가리고 말해요."),
       mine ? el("span", { class: "les-mine", lang: LANG }, "내 답: " + mine) : null));
   const nav = el("div", { class: "les-nav" },
-    el("button", { type: "button", disabled: at === 0, onclick: () => go(at - 1) }, "‹ 이전"),
-    el("button", { type: "button", onclick: () => go(at + 1) }, "건너뛰기 ›"));
-  body.className = "step-fill-body les-fill";
+    el("button", { type: "button", onclick: backToExplain }, "‹ 설명 다시 보기"),
+    el("button", { type: "button", onclick: () => go(at + 1) }, last ? "결과로 ›" : "다음 문장 ›"));
   growPractice(body, {
     target: model, reading: modelReading, ko: it.prompt, pre: [head, guide], post: [nav], base: 75,
     onFinish: (q) => {
@@ -7112,7 +7153,7 @@ function redoCard(body, items) {
       mountKaraoke(sent, model, { reading: modelReading, maskMode: "open" }).revealAll(ok);
       const res = speakResultCard({
         ok,
-        label: ok ? "✓ 좋아요!" : said ? (q.why || "다시 확인") : "정답",
+        label: ok ? "✓ 좋아요! ▶를 눌러 다음으로" : said ? (q.why || "다시 확인") : "정답",
         target: model,
         main: ok || !said ? sent : pronDiff(model, said, modelReading).node,
         notes: el("div", { class: "spkc-res-ko" }, it.prompt),
@@ -7121,9 +7162,9 @@ function redoCard(body, items) {
         onRetry: q.retry,
         misLink: !ok && said ? el("button", { type: "button", class: "spkc-foot-link", onclick: () => { passFx({ vol: 0.1 }); addSpokenCount(1); markDone(); saveCR(); go(at + 1); } }, "맞게 말했는데 잘못 들었어요") : null,
         onTouch: () => clearTimeout(CR_LES_TIMER),
+        nextTitle: last ? "결과 보기" : "다음 문장",
       });
       put(body, head, guide, res, nav);
-      if (ok) CR_LES_TIMER = setTimeout(() => { if (res.isConnected && currentView === "course" && !COURSE_AWAY) go(at + 1); }, 1200);
     },
   });
 }
