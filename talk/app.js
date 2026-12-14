@@ -52,6 +52,7 @@ function goBack() {
     stopSpeak(); VS = { phase: "hub" }; renderWeak(); return true;
   }
   if (v === "course") {
+    if (CT) { closeContrast(); return true; }
     if (CR?.study && !COURSE_AWAY) { closeStudy(); return true; }
     if (CR && !COURSE_AWAY) { stopLecture(); stopSpeak(); stopLines(); COURSE_AWAY = true; renderCourse(); return true; }
     if (CLIST) { CLIST = false; renderCourse(); return true; }
@@ -3294,6 +3295,7 @@ function dropStudy() {
 }
 dropStudy();
 let CLIST = false; // 코스 화면에서 「회차별 문형」 목록을 보고 있음
+let CT = null; // 문형 구분하기 화면(163). 열려 있으면 코스 화면 무엇보다 먼저 그림
 let TOEIC_TIMER = null;
 const stopToeicTimer = () => { if (TOEIC_TIMER) { clearInterval(TOEIC_TIMER); TOEIC_TIMER = null; } };
 const stepsOf = () => {
@@ -3467,6 +3469,7 @@ function renderCourse() {
   syncCourseChrome();
   const root = $("#view-course");
   holdScroll(root, CR && S.course && CR.key === S.course.key ? `day-${CR.step}-${CR.i}-${CR.blitz?.i ?? ""}-${CR.blitz?.done ? "d" : ""}-${CR.graded ? "g" : ""}` : PL ? `pl-${PL.i}` : PICK ? "pick" : CLIST ? "course-list" : "course-main");
+  if (CT) return renderContrast(root);
   if (CR && S.course && CR.key === S.course.key && S.course.v === 2 && !COURSE_AWAY) return renderDay(root);
   if (PL) { renderPlacement(root); root.prepend(backBar(PL.check ? "4주 진단" : "진단 시험", goBack)); return; }
   const C = S.courseMeta;
@@ -3531,6 +3534,7 @@ function renderCourse() {
           el("span", { class: "ico" }, next.test ? "📝" : "▶"),
           el("div", {}, el("b", {}, `${next.n}회차 ${next.test ? "주간 시험" : "시작"}`), el("span", {}, `${next.theme_ko} · ${next.pattern}`))),
     el("button", { class: "secondary", style: "width:100%;margin-bottom:10px", onclick: () => { CLIST = true; renderCourse(); root.scrollTop = 0; } }, "📋 회차별 문형 목록 · 복습과 미리 공부"),
+    contrastEntry(co),
     canDoCard(co.key, co),
     lastCheck ? el("div", { class: "card" }, el("div", { class: "note" }, `지난 진단 ${lastCheck.total}/60점${co.baseline != null ? ` · 처음 ${co.baseline}점에서 ${lastCheck.total - co.baseline >= 0 ? "+" : ""}${lastCheck.total - co.baseline}` : ""}`)) : null,
     el("div", { class: "h" }, `이번 4주 · ${block.from}~${block.to}회차`),
@@ -3596,7 +3600,7 @@ function renderPatternList(root) {
       el("div", { class: "pl-head" }, el("b", {}, co.name), el("span", {}, `${doneCnt}/${lessons.length}회차 끝냄`)),
       goalOf(co.key) ? el("div", { class: "pl-goal" }, goalOf(co.key)) : null,
       el("div", { class: "note" }, "줄을 누르면 그 회차의 문형 수업만 따로 열려요. 끝낸 회차는 복습, 아직 안 한 회차는 미리 공부예요."),
-      el("div", { class: "pl-list" }, co.plan.map(row))),
+      el("div", { class: "pl-list" }, co.plan.map((d) => [d.test ? contrastRow(co, d.n) : null, row(d)]))),
     later.length ? [
       el("div", { class: "h" }, `${co.name}에서 그다음에 배울 문형 ${later.length}개`),
       el("div", { class: "card pl-card" },
@@ -5954,6 +5958,191 @@ function patLog(items) {
 function weakRvLog(id, ok) {
   api("/api/weak/update", { method: "POST", body: JSON.stringify({ id, action: "review", ok: !!ok }) }).then((r) => { if (r?.weak) S.weak = r.weak; }).catch(() => {});
 }
+// ---------- 문형 구분하기(163) ----------
+// 사용자 지적(12/13): 1주차 문형 넷이 한국어 뜻으로는 거의 같아 보여서 「어떤 때 이 문형을 쓰는지」 모르겠다.
+// 한 주의 문형을 ① 한눈에 보기(가르는 물음 · 문형별 핵심과 쓰는 때 · 같은 이야기를 문형만 바꿔 말하기) ② 골라 보기(상황 → 어느 문형? → 왜 → 그 문장 말하기)로 견줌.
+// 자료는 서버 /api/course/contrast 가 주마다 한 번 지어 둠. 골라 보기 첫 답은 문형 장부(patLog)에 적음. 일본어만
+const ctWeekOf = (co, n) => n - ((n - 1) % co.perWeek);
+function ctLessons(co, n) {
+  const from = ctWeekOf(co, n);
+  return co.plan.slice(from - 1, from - 1 + co.perWeek).filter((p) => p && !p.test && p.pattern);
+}
+// 그 주를 견줄 만한가: 문형이 둘 이상이고, 둘 이상 끝냈거나 그 주의 시험 차례가 됨
+function ctReady(co, n) {
+  const ls = ctLessons(co, n);
+  return LANG === "ja" && ls.length >= 2 && ls.filter((p) => co.done?.[p.n]).length >= 2;
+}
+// 회차별 문형 목록: 주간 시험 줄 바로 위
+function contrastRow(co, testN) {
+  if (!ctReady(co, testN)) return null;
+  const wk = Math.ceil(testN / co.perWeek);
+  return el("button", { type: "button", class: "pl-row ct-entry", onclick: () => openContrast(testN) },
+    el("span", { class: "rm-no" }, "🔍"),
+    el("div", { class: "rm-body" }, el("b", {}, `${wk}주차 문형 구분하기`), el("span", {}, "비슷한 문형을 나란히 보고, 상황에 맞는 것을 골라 말해 봐요")),
+    el("span", { class: "pl-act" }, "열기"));
+}
+// 코스 첫 화면: 가장 최근에 끝낸 수업의 주
+function contrastEntry(co) {
+  const last = co.plan.filter((p) => !p.test && co.done?.[p.n]).pop();
+  if (!last || !ctReady(co, last.n)) return null;
+  const wk = Math.ceil(last.n / co.perWeek);
+  return el("button", { class: "secondary", style: "width:100%;margin-bottom:10px", onclick: () => openContrast(last.n) }, `🔍 ${wk}주차 문형 구분하기 · 언제 무엇을 쓰나`);
+}
+async function openContrast(n, force = false) {
+  stopSpeak();
+  CT = { n, wk: Math.ceil(n / S.course.perWeek), loading: true, page: "sheet" };
+  renderCourse();
+  $("#view-course").scrollTop = 0;
+  try {
+    const r = await api("/api/course/contrast", { method: "POST", body: JSON.stringify({ n, force }) });
+    if (!CT || CT.n !== n) return;
+    CT.data = r.contrast; CT.loading = false;
+  } catch (e) {
+    if (!CT || CT.n !== n) return;
+    CT.loading = false; CT.err = /404|not found|Unknown|찾을 수 없/i.test(e.message) ? "서버가 아직 이 기능을 몰라요(서버 배포가 필요해요)." : e.message;
+  }
+  if (currentView === "course") renderCourse();
+}
+function closeContrast() {
+  stopSpeak();
+  if (rec) { try { rec.abort(); } catch {} }
+  CT = null;
+  renderCourse();
+}
+const CT_COLORS = ["ct-c0", "ct-c1", "ct-c2", "ct-c3", "ct-c4"];
+function ctTag(D, i) {
+  const p = D.pats[i];
+  return el("span", { class: "ct-tag " + CT_COLORS[i % CT_COLORS.length], lang: "ja" }, p ? p.pattern : "?");
+}
+function ctSay(ja, cls = "") {
+  const b = el("button", { type: "button", class: "mini" }, "🔊");
+  b.onclick = (e) => { e.stopPropagation(); speak(ja, { btn: b }); };
+  return el("div", { class: "ct-ja " + cls, lang: "ja" }, ja, " ", b);
+}
+function ctStartQuiz(only = null) {
+  const D = CT.data;
+  const idx = only || D.quiz.map((_, i) => i);
+  for (let i = idx.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [idx[i], idx[j]] = [idx[j], idx[i]]; }
+  CT.page = "quiz";
+  CT.q = { order: idx, at: 0, first: {}, retried: {}, pick: null, speak: false, logged: false };
+  renderCourse();
+  $("#view-course").scrollTop = 0;
+}
+function renderContrast(root) {
+  const head = backBar(`${CT.wk}주차 문형 구분하기`, closeContrast);
+  if (CT.loading) return put(root, head, el("div", { class: "card" }, thinkingEl("문형을 나란히 견줄 자료를 만드는 중 (주마다 처음 한 번 · 30초쯤)")));
+  if (CT.err || !CT.data) return put(root, head, el("div", { class: "card" }, el("div", { class: "err-msg", style: "margin-left:0" }, CT.err || "자료를 못 불러왔어요"),
+    el("button", { class: "primary", onclick: () => openContrast(CT.n) }, "다시 불러오기")));
+  const D = CT.data;
+  if (CT.page === "quiz") return renderContrastQuiz(root, head, D);
+  if (CT.page === "done") return renderContrastDone(root, head, D);
+  const tabs = el("div", { class: "ct-tabs" },
+    el("button", { type: "button", class: "on" }, "① 한눈에 보기"),
+    el("button", { type: "button", onclick: () => ctStartQuiz() }, `② 골라 보기 ${D.quiz.length}문제`));
+  put(root, head, tabs,
+    D.axis_ko ? el("div", { class: "card ct-axis" }, el("b", {}, "이렇게 물어보면 갈려요"), el("div", {}, D.axis_ko)) : null,
+    D.pats.map((p, i) => el("div", { class: "card ct-pat " + CT_COLORS[i % CT_COLORS.length] },
+      el("div", { class: "ct-pat-top" }, el("b", { lang: "ja" }, p.pattern), el("span", {}, p.pattern_ko)),
+      p.core_ko ? el("div", { class: "ct-core" }, p.core_ko) : null,
+      p.when_ko ? el("div", { class: "ct-line" }, el("i", {}, "쓰는 때"), p.when_ko) : null,
+      p.vs_ko ? el("div", { class: "ct-line" }, el("i", {}, "헷갈리면"), p.vs_ko) : null,
+      p.ex_ja ? el("div", { class: "ct-ex" }, ctSay(p.ex_ja), el("div", { class: "note" }, p.ex_ko)) : null)),
+    D.same?.length ? el("div", { class: "card ct-same" },
+      el("b", {}, `같은 이야기, 문형만 바꾸면${D.same_topic_ko ? ` · ${D.same_topic_ko}` : ""}`),
+      el("div", { class: "note" }, "낱말은 거의 같은데, 문형에 따라 결국 하는지와 그 까닭이 달라져요."),
+      D.same.map((x) => el("div", { class: "ct-same-row" }, ctTag(D, x.i), ctSay(x.ja), el("div", { class: "note" }, x.ko), x.gist_ko ? el("div", { class: "ct-gist" }, "→ " + x.gist_ko) : null))) : null,
+    el("button", { class: "primary", style: "width:100%", onclick: () => ctStartQuiz() }, `골라 보기 시작 ▶ (${D.quiz.length}문제)`));
+}
+function renderContrastQuiz(root, head, D) {
+  const Q = CT.q;
+  if (Q.at >= Q.order.length) { CT.page = "done"; return renderContrastDone(root, head, D); }
+  const qi = Q.order[Q.at], q = D.quiz[qi];
+  const next = () => { stopSpeak(); if (rec) { try { rec.abort(); } catch {} } Q.at++; Q.pick = null; Q.speak = false; renderCourse(); $("#view-course").scrollTop = 0; };
+  const top = [head,
+    el("div", { class: "ct-tabs" },
+      el("button", { type: "button", onclick: () => { stopSpeak(); CT.page = "sheet"; renderCourse(); } }, "① 한눈에 보기"),
+      el("button", { type: "button", class: "on" }, `② 골라 보기 ${Q.at + 1} / ${Q.order.length}`)),
+    el("div", { class: "card ct-sit" }, el("div", { class: "id-sub" }, "상황"), el("div", { class: "ct-sit-t" }, q.sit_ko))];
+  if (Q.pick == null) {
+    return put(root, ...top,
+      el("div", { class: "note", style: "margin:2px 2px 8px" }, "이 상황에서 하는 말은 어느 문형일까요?"),
+      el("div", { class: "ct-choices" }, D.pats.map((p, i) => el("button", { type: "button", class: "ct-choice " + CT_COLORS[i % CT_COLORS.length], onclick: () => {
+        Q.pick = i;
+        const ok = i === q.ans;
+        if (!(qi in Q.first)) Q.first[qi] = ok;
+        // 틀린 문제는 끝에 한 번 더(같은 문제를 두 번까지만)
+        if (!ok && !Q.retried[qi]) { Q.retried[qi] = true; Q.order.push(qi); }
+        if (ok) passFx({ vol: 0.08 });
+        renderCourse();
+        speak(q.ja);
+      } }, el("b", { lang: "ja" }, p.pattern), el("span", {}, p.pattern_ko)))));
+  }
+  const ok = Q.pick === q.ans;
+  const P = D.pats[q.ans], W = D.pats[Q.pick];
+  const fb = el("div", { class: "card ct-fb " + (ok ? "good" : "bad") },
+    el("div", { class: "ct-fb-v" }, ok ? "⭕ 맞아요" : "❌ 이 상황은 다른 문형이에요"),
+    el("div", { class: "ct-fb-ans" }, ctTag(D, q.ans), el("span", {}, P.core_ko || P.pattern_ko)),
+    q.why_ko ? el("div", { class: "ct-line" }, el("i", {}, "까닭"), q.why_ko) : null,
+    !ok ? el("div", { class: "ct-line" }, el("i", {}, "고른 것"), Q.pick === q.trap && q.trap_ko ? q.trap_ko : `${W.pattern} 는 「${W.core_ko || W.pattern_ko}」는 말이에요.`) : null,
+    ok && q.trap >= 0 && q.trap_ko ? el("div", { class: "ct-line" }, el("i", {}, "헷갈리면"), q.trap_ko) : null,
+    ctSay(q.ja, "big"), el("div", { class: "note" }, q.ko));
+  if (!Q.speak) {
+    return put(root, ...top, fb,
+      el("div", { class: "row-btns" },
+        el("button", { class: "primary", style: "margin-top:0", onclick: () => { Q.speak = true; renderCourse(); } }, "🎤 이 문장 말해 보기"),
+        el("button", { class: "secondary", onclick: next }, Q.at + 1 >= Q.order.length ? "결과 보기 ▶" : "다음 ▶")));
+  }
+  // 말해 보기: 문형이 들어가면 통과(낱말이 조금 달라도). 보고 시작해서 마이크를 켜면 가려짐
+  const plan = { pattern: P.pattern, pattern_ko: P.pattern_ko || "-" };
+  const stem = (patOf(q.ja, [plan]) || {}).stem || "";
+  const passOf = (t) => judgeSpeech(q.ja, t, q.reading || "", 70).ok || (!!stem && patNorm(t).includes(stem) && [...patNorm(t)].length >= [...patNorm(q.ja)].length * 0.6);
+  const host = el("div");
+  const card = () => speakDrillCard({
+    target: q.ja, reading: q.reading || "", ko: q.ko, stageLabel: `상황에 맞게 · ${P.pattern}`,
+    maskMode: "open", coverOnSpeak: true, limit: 0, cleanStage: true, autoMic: true, quietStop: 2600,
+    onSkip: next,
+    passCheck: passOf,
+    onDone: (said) => {
+      if (passOf(said)) { passFx({ vol: 0.08 }); put(host, el("div", { class: "note good" }, "⭕ 문형을 맞게 썼어요")); setTimeout(() => { if (host.isConnected) next(); }, 900); return; }
+      speak(q.ja);
+      const mix = patMixNote(q.ja, said, plan, true);
+      put(host, speakResultCard({
+        ok: false, label: mix || "이 문형을 넣어 다시 말해 봐요", target: q.ja, keepBadge: true,
+        main: said ? pronDiff(q.ja, said, q.reading || "").node : el("div", { class: "spk-stage", lang: "ja" }, q.ja),
+        heard: said ? "내 말: " + said : "",
+        onRetry: () => put(host, card()),
+        onNext: next, nextTitle: "다음",
+      }));
+    },
+  });
+  put(host, card());
+  put(root, ...top, fb, host);
+}
+function renderContrastDone(root, head, D) {
+  const Q = CT.q;
+  const firsts = Object.entries(Q.first);
+  const right = firsts.filter(([, ok]) => ok).length;
+  // 첫 답만 문형 장부에 적음(한 번만)
+  if (!Q.logged) {
+    Q.logged = true;
+    patLog(firsts.map(([qi, ok]) => { const q = D.quiz[qi]; return { d: D.pats[q.ans]?.d || 0, ok, ja: q.ja }; }));
+  }
+  const per = D.pats.map((p, i) => {
+    const mine = firsts.filter(([qi]) => D.quiz[qi].ans === i);
+    return { p, i, n: mine.length, ok: mine.filter(([, ok]) => ok).length };
+  });
+  const wrongQs = firsts.filter(([, ok]) => !ok).map(([qi]) => Number(qi));
+  put(root, head,
+    el("div", { class: "card", style: "text-align:center" }, el("div", { class: "big" }, `${firsts.length}문제 중 ${right}개를 바로 골랐어요`),
+      el("div", { class: "note" }, wrongQs.length ? "헷갈린 문형은 다음 수업 마무리에 다시 나와요." : "네 문형을 상황으로 가를 수 있어요 👏")),
+    el("div", { class: "card ct-per" }, per.map((x) => el("div", { class: "ct-per-row" }, ctTag(D, x.i), el("span", {}, x.p.core_ko || x.p.pattern_ko), el("b", { class: x.n && x.ok < x.n ? "bad" : "good" }, `${x.ok}/${x.n}`)))),
+    wrongQs.length ? el("button", { class: "primary", style: "width:100%", onclick: () => ctStartQuiz(wrongQs) }, `헷갈린 ${wrongQs.length}문제만 다시`) : null,
+    el("div", { class: "row-btns" },
+      el("button", { class: "secondary", onclick: () => { CT.page = "sheet"; renderCourse(); $("#view-course").scrollTop = 0; } }, "① 한눈에 보기"),
+      el("button", { class: "secondary", onclick: () => ctStartQuiz() }, "처음부터 다시"),
+      el("button", { class: "secondary", onclick: () => { if (confirm("새 상황으로 문제를 다시 만들까요? (30초쯤)")) openContrast(CT.n, true); } }, "🔄 새 문제로")),
+    el("button", { class: "secondary", style: "width:100%;margin-top:8px", onclick: closeContrast }, "닫기"));
+}
 // 문장이 어느 회차의 문형인지(시험 문제에 회차가 안 적혀 있을 때). 못 찾으면 0
 function patDayOf(ja, max = CR?.day || 0) {
   const t = patNorm(ja);
@@ -5974,13 +6163,27 @@ function stepDrills(body, key) {
   const list = CR.pkg.drills;
   if (CR.graded) return showGraded(body, list.map((d) => ({ kind: "ko2ja", prompt: d.ko, expected: d.ja, reading: d.reading || "" })), true);
   if (CR.tfix && list[CR.tfix.i]) return testFixCard(body, list);
-  if (CR.i < list.length) {
+  const rt = CR.testRetry;
+  const activeLen = rt ? rt.q.length : list.length;
+  const pos = rt ? rt.at : CR.i;
+  if (pos < activeLen) {
     const auto = CR_TEST_AUTO;
     CR_TEST_AUTO = false;
     clearTimeout(CR_LES_TIMER);
-    const n = CR.i, d = list[n];
+    const n = rt ? rt.q[pos] : pos, d = list[n];
     if (!auto) {
       if (rec) { try { rec.abort(); } catch {} }
+      if (rt) {
+        put(body, el("div", { class: "card", style: "text-align:center;padding:22px 16px" },
+          el("div", { style: "font-size:34px;line-height:1" }, "🔁"),
+          el("b", { style: "display:block;font-size:18px;margin:8px 0 10px" }, `틀린 문제 보충 시험 · ${activeLen}문제`),
+          el("div", { class: "note", style: "text-align:left;line-height:1.75" },
+            el("div", {}, "· 앞서 맞힌 문제는 그대로 유지되고, 틀린 문제만 다시 봐요."),
+            el("div", {}, "· 여기서 맞힌 점수를 합산해 70점을 넘기면 바로 통과해요.")),
+          el("button", { class: "primary", style: "margin-top:14px", onclick: () => { CR_TEST_AUTO = true; renderCourse(); } }, pos ? `${pos + 1}번째 보충 문제 이어 하기 ▶` : "보충 시험 시작 ▶"),
+          el("button", { class: "secondary", style: "width:100%;margin-top:8px", onclick: () => { CR.graded = rt.prevGraded; CR.testRetry = null; saveCR(); renderCourse(); } }, "직전 결과로 돌아가기")));
+        return;
+      }
       // 예전 방식으로 만든 시험(서버가 새로 지은 문장이라 수업에 안 나온 낱말이 섞임)이 남아 있으면, 시작하기 전에 이번 주에 말해 본 문장으로 다시 만듦(159).
       // 사용자 지적(12/12): 「주간 시험에 배우지도 않은 단어가 엄청 나온다. 지식이 없으면 말할 수가 없다」. 154에서는 「시험 다시 보기」를 눌렀을 때만 다시 만들어서,
       // 서버를 고친 뒤에도 처음 한 번은 예전 시험을 또 봐야 했음. 예전 서버(fromWeekOk 없음)면 그대로 둠. 앱을 연 동안 회차마다 한 번만 물어봄
@@ -6011,7 +6214,7 @@ function stepDrills(body, key) {
           el("div", {}, `· 한국어를 보고 ${LNAME}로 말해요. 마이크는 문제마다 저절로 켜져요.`),
           el("div", {}, "· 말을 멈추면 바로 채점하고, 맞히면 저절로 다음 문제로 넘어가요."),
           el("div", {}, "· 틀리면 어디가 달랐는지 보여 줘요. 짧게 나눠 차례로 다시 말하거나, 잘못 들은 것이면 맞은 것으로 넘길 수 있어요."),
-          el("div", {}, `· 점수는 처음 말한 답으로 매겨요. 70점부터 통과, ${TEST_SEC}초 안에 말하면 +3.`)),
+          el("div", {}, `· 70점부터 통과해요(미달 시 틀린 문제만 보충 시험 가능 · ${TEST_SEC}초 안에 말하면 +3).`)),
         // 이번 주 문형을 한국어 뜻과 나란히(155): 비슷한 문형을 뜻으로 가르게
         weekPlans().length ? el("div", { class: "week-pats" },
           el("b", {}, "이번 주 문형"),
@@ -6020,10 +6223,11 @@ function stepDrills(body, key) {
             const kos = String(p.pattern_ko || "").split("/").map((x) => x.trim()).filter(Boolean);
             return forms.map((f, k) => el("div", { class: "week-pat" }, el("span", { lang: LANG }, f), el("i", {}, kos.length === forms.length ? kos[k] : kos.join(" / "))));
           })) : null,
+        LANG === "ja" && weekPlans().length >= 2 ? el("button", { class: "secondary", style: "width:100%;margin-top:12px", onclick: () => openContrast(CR.day) }, "🔍 시험 전에 이번 주 문형 구분하기") : null,
         el("button", { class: "primary", style: "margin-top:14px", onclick: () => { CR_TEST_AUTO = true; renderCourse(); } }, n ? `${n + 1}번 문제부터 이어 하기 ▶` : "시험 시작 ▶")));
       return;
     }
-    const headOf = (extra) => el("div", { class: "h" }, `주간 시험 ${n + 1} / ${list.length}${extra}`);
+    const headOf = (extra) => el("div", { class: "h" }, rt ? `보충 시험 ${pos + 1} / ${activeLen} (원래 ${n + 1}번)${extra}` : `주간 시험 ${pos + 1} / ${activeLen}${extra}`);
     const pi = d.pat_ko || LANG !== "ja" ? null : patOf(d.ja, weekPlans());
     const cue = d.pat_ko ? patCue(d.ja, d.ko, { pattern: d.pat, pattern_ko: d.pat_ko }) : pi && !koHasCue(d.ko, pi.ko) ? { tag: "문형 뜻", text: pi.ko } : null;
     put(body, headOf(` · ${TEST_SEC}초 안에 말하면 +3`),
@@ -6031,12 +6235,12 @@ function stepDrills(body, key) {
         // 바로 판정(모범과 같은지). 뜻이 통하는 다른 표현은 끝에 AI 채점이 따로 인정해 줌
         const okNow = judgeSpeech(d.ja, said, d.reading || "").ok;
         CR.answers[n] = { said, sec, ok: okNow };
-        CR.i = n + 1;
+        if (rt) rt.at = pos + 1; else CR.i = pos + 1;
         if (!okNow) { CR.tfix = { i: n }; saveCR(); renderCourse(); return; }
         saveCR();
         passFx();
         const goNext = () => { clearTimeout(CR_LES_TIMER); CR_TEST_AUTO = true; renderCourse(); };
-        const nextBtn = el("button", { class: "primary", onclick: goNext }, CR.i < list.length ? "다음 문제 ▶" : "채점하기 ▶");
+        const nextBtn = el("button", { class: "primary", onclick: goNext }, pos + 1 < activeLen ? "다음 문제 ▶" : (rt ? "합산 채점하기 ▶" : "채점하기 ▶"));
         const okCard = el("div", { class: "card ans" },
           el("div", { class: "verdict v-ok" }, `⭕ 정답${sec <= TEST_SEC ? ` · ⚡${sec.toFixed(1)}초` : ""}`),
           el("div", { class: "model", lang: LANG }, d.ja),
@@ -6051,6 +6255,14 @@ function stepDrills(body, key) {
     return;
   }
   // 그 자리에서 맞았거나 「맞게 말했는데 잘못 들었어요」로 넘긴 문제는 모범 답으로 보냄: 잘못 받아 적힌 글자 때문에 끝에서 또 틀리거나 약점 노트에 담기지 않게(152)
+  if (rt) {
+    const retryItems = rt.q.map((idx) => {
+      const d = list[idx], a = CR.answers[idx];
+      return { kind: "ko2ja", prompt: d.ko, expected: d.ja, said: a?.ok || a?.pass ? d.ja : a?.said || "" };
+    });
+    gradeNow(body, retryItems, { mergeIdx: rt.q, baseGraded: rt.prevGraded });
+    return;
+  }
   gradeNow(body, list.map((d, i) => { const a = CR.answers[i]; return { kind: "ko2ja", prompt: d.ko, expected: d.ja, said: a?.ok || a?.pass ? d.ja : a?.said || "" }; }));
 }
 
@@ -6067,10 +6279,13 @@ function testFixCard(body, list) {
   const halt = () => { clearTimeout(CR_LES_TIMER); stopSpeak(); stopMyAudio(); if (rec) { try { rec.abort(); } catch {} } };
   const next = () => { halt(); CR.tfix = null; CR_TEST_AUTO = true; saveCR(); renderCourse(); };
   const mine = CR.answers[i]?.said || "";
+  const rt = CR.testRetry;
+  const rtPos = rt ? Math.max(0, rt.at - 1) : i;
+  const rtLen = rt ? rt.q.length : list.length;
   const head = el("div", { class: "les-head" },
-    el("div", { class: "les-formula" }, el("b", {}, `주간 시험 ${i + 1} / ${list.length}`), el("span", {}, F.ph === "go" ? "틀린 문장 다시 말하기" : "틀린 문장")),
-    el("div", { class: "les-dots" }, list.map((_, j) => el("i", { class: j < i ? "ok" : j === i ? "now" : "" }))));
-  const nextLabel = i + 1 < list.length ? "다음 문제 ›" : "채점 ›";
+    el("div", { class: "les-formula" }, el("b", {}, rt ? `보충 시험 ${rtPos + 1} / ${rtLen}` : `주간 시험 ${i + 1} / ${list.length}`), el("span", {}, F.ph === "go" ? "틀린 문장 다시 말하기" : "틀린 문장")),
+    el("div", { class: "les-dots" }, Array.from({ length: rtLen }, (_, j) => el("i", { class: j < rtPos ? "ok" : j === rtPos ? "now" : "" }))));
+  const nextLabel = rtPos + 1 < rtLen ? "다음 문제 ›" : (rt ? "합산 채점 ›" : "채점 ›");
   body.className = "step-fill-body les-fill";
   if (F.ph !== "go") {
     const j = judgeSpeech(d.ja, mine, reading);
@@ -6750,10 +6965,38 @@ function stepCourseBlitz(body) {
   }
 }
 
-async function gradeNow(body, items) {
-  put(body, el("div", { class: "card" }, thinkingEl("엄격하게 채점하는 중")));
+async function gradeNow(body, items, mergeOpts = null) {
+  put(body, el("div", { class: "card" }, thinkingEl(mergeOpts ? "보충 시험 결과를 합산하는 중" : "엄격하게 채점하는 중")));
   try {
     const r = await api("/api/course/grade", { method: "POST", body: JSON.stringify({ items, day: CR.day }) });
+    if (mergeOpts?.mergeIdx && Array.isArray(mergeOpts.baseGraded)) {
+      const rank = { wrong: 0, awkward: 1, ok: 2 };
+      const merged = mergeOpts.baseGraded.map((x) => ({ ...x }));
+      mergeOpts.mergeIdx.forEach((origIdx, k) => {
+        const nx = r.results[k];
+        if (!nx) return;
+        const prev = merged[origIdx];
+        if (!prev || (rank[nx.verdict] ?? 0) >= (rank[prev.verdict] ?? 0)) {
+          merged[origIdx] = { ...nx, _retryOk: nx.verdict === "ok" && prev?.verdict !== "ok" };
+        }
+        if (nx.verdict === "ok" && prev?.verdict !== "ok") addScore(10);
+        else if (nx.verdict === "awkward" && prev?.verdict === "wrong") addScore(5);
+      });
+      CR.graded = merged;
+      CR.testRetry = null;
+      if (r.results.some((x) => x.verdict === "ok")) passFx();
+      saveCR();
+      if (CR.pkg.test) {
+        const run = CR;
+        patLog(mergeOpts.mergeIdx.map((origIdx, k) => ({
+          d: (CR.pkg.drills || [])[origIdx]?.d || patDayOf(items[k]?.expected || ""),
+          ok: r.results[k]?.verdict === "ok",
+          ja: items[k]?.expected || "",
+        }))).then((done) => { if (done && CR === run) { CR.patLogged = true; saveCR(); if (currentView === "course" && CR.graded && !CR.redo) renderCourse(); } });
+      }
+      renderCourse();
+      return;
+    }
     CR.graded = r.results;
     if (r.results.some((x) => x.verdict === "ok")) passFx();
     r.results.forEach((x, i) => addScore(x.verdict === "ok" ? 10 : x.verdict === "awkward" ? 5 : 0) || ((CR.answers[i]?.sec ?? 99) <= TEST_SEC && x.verdict !== "wrong" ? addScore(3) : 0));
@@ -6765,7 +7008,7 @@ async function gradeNow(body, items) {
         .then((done) => { if (done && CR === run) { CR.patLogged = true; saveCR(); if (currentView === "course" && CR.graded && !CR.redo) renderCourse(); } });
     }
     renderCourse();
-  } catch (e) { put(body, el("div", { class: "err-msg" }, e.message), el("button", { class: "primary", onclick: () => gradeNow(body, items) }, "다시 채점")); }
+  } catch (e) { put(body, el("div", { class: "err-msg" }, e.message), el("button", { class: "primary", onclick: () => gradeNow(body, items, mergeOpts) }, "다시 채점")); }
 }
 
 function showGraded(body, items, isTest) {
@@ -6780,42 +7023,56 @@ function showGraded(body, items, isTest) {
   // 시험 도중 그 자리에서 다시 말해 맞힌 문장(CR.tfixed)은 여기서 또 시키지 않음(같은 문장을 다시 시키는 장치는 한 겹만)
   const redone = CR.redo?.done || { ...(CR.tfixed || {}) };
   const left = wrongIdx.filter((i) => !redone[i]);
+  const restartFullTest = async () => {
+    // 예전 방식으로 만든 시험(새로 지은 문장)은 이번 주에 말해 본 문장으로 다시 만들어서 봄(154). 못 만들면 같은 문제로 다시.
+    // 서버가 그렇게 낼 줄 알 때만(fromWeekOk) 다시 만들라고 함: 모르는 서버에 시키면 또 새로 지은 문장이 나옴
+    const day = CR.day;
+    if (!CR.pkg.fromWeek && !CR.fwNo) {
+      put(body, el("div", { class: "card" }, thinkingEl("시험을 준비하는 중")));
+      try {
+        let r = await api("/api/course/package", { method: "POST", body: JSON.stringify({ n: day }) });
+        if (r.fromWeekOk && !r.pkg?.fromWeek) {
+          put(body, el("div", { class: "card" }, thinkingEl("이번 주에 말해 본 문장으로 시험을 다시 만드는 중 (20초쯤)")));
+          r = await api("/api/course/package", { method: "POST", body: JSON.stringify({ n: day, regen: true }) });
+        }
+        if (!CR || CR.day !== day) return;
+        if (r.pkg?.fromWeek) {
+          CR = { key: S.course.key, day, step: 0, score: 0, pkg: r.pkg, review: r.review, plan: r.plan, i: 0, answers: [], graded: null, sv: 3 };
+          saveCR(); renderCourse();
+          return;
+        }
+        if (r.fromWeekOk) CR.fwNo = true;
+      } catch (e) { if (!CR || CR.day !== day) return; }
+    }
+    CR.i = 0; CR.answers = []; CR.graded = null; CR.testRetry = null; CR.redo = null; CR.tfix = null; CR.tfixed = null; CR_TEST_AUTO = true; saveCR(); renderCourse();
+  };
+  const startRetryWrong = () => {
+    CR.testRetry = { q: [...wrongIdx], at: 0, prevGraded: g.map((x) => ({ ...x })) };
+    CR.graded = null; CR.redo = null; CR.tfix = null; CR.tfixed = null;
+    CR_TEST_AUTO = true;
+    saveCR();
+    renderCourse();
+  };
   put(body,
     el("div", { class: "card" }, el("div", { class: "report-top" }, el("div", { class: `stamp txt ${pct >= 90 ? "g-S" : pct >= 70 ? "g-A" : "g-C"}` }, `${pct}`),
-      el("div", {}, el("div", { class: "big" }, `${pct}점`), el("div", { class: "sub" }, isTest ? (pass ? "통과! 다음 주가 열려요." : "70점이 안 돼서 통과 못 했어요. 틀린 문장을 다시 말해 보고 재도전!") : "틀린 문장은 약점 노트에 담았어요.")))),
-    isTest && CR.patLogged && wrongIdx.length ? el("div", { class: "note tip", style: "margin:0 0 8px" }, "틀린 문형은 다음 수업부터 마무리에 다시 나와요. 두 번 이어 맞히면 빠져요.") : null,
-    left.length ? el("button", { class: "primary", onclick: () => { CR.redo = { q: [...left], i: 0, tries: {}, done: redone }; saveCR(); renderCourse(); } }, `🔁 틀린 문장 ${left.length}개 다시 말하기`) : wrongIdx.length ? el("div", { class: "note good", style: "margin-bottom:10px" }, "틀린 문장을 모두 다시 말해 맞혔어요 👏") : null,
+      el("div", {}, el("div", { class: "big" }, `${pct}점`), el("div", { class: "sub" }, isTest ? (pass ? "통과! 다음 주가 열려요." : "70점까지 조금 모자라요. 틀린 문제만 보충 시험으로 합산 통과하거나, 틀린 문형을 챙겨서 바로 다음 주로 넘어갈 수 있어요.") : "틀린 문장은 약점 노트에 담았어요.")))),
+    isTest && CR.patLogged && wrongIdx.length ? el("div", { class: "note tip", style: "margin:0 0 8px" }, "틀린 문형은 다음 수업 마무리와 복습함에 자동으로 다시 나와요. 두 번 이어 맞히면 빠져요.") : null,
+    isTest && !pass && wrongIdx.length
+      ? el("button", { class: "primary", style: "width:100%;margin-bottom:8px", onclick: startRetryWrong }, `🔁 틀린 ${wrongIdx.length}문제만 보충 시험 보기 (합산 70점 통과)`)
+      : null,
+    left.length ? el("button", { class: isTest && !pass ? "secondary" : "primary", style: "width:100%;margin-bottom:8px", onclick: () => { CR.redo = { q: [...left], i: 0, tries: {}, done: redone }; saveCR(); renderCourse(); } }, isTest && !pass ? `🗣️ 틀린 문장 ${left.length}개 먼저 연습하기` : `🔁 틀린 문장 ${left.length}개 다시 말하기`) : wrongIdx.length ? el("div", { class: "note good", style: "margin-bottom:10px" }, "틀린 문장을 모두 다시 말해 맞혔어요 👏") : null,
     items.map((it, i) => {
       const x = g[i] || {};
       const sp = el("button", { class: "mini" }, "🔊"); sp.onclick = () => speak(x.fix || it.expected, { btn: sp });
-      return el("div", { class: "card q" }, el("div", { class: "q-t" }, `${(V[x.verdict] || ["?"])[0]}${redone[i] ? " → 🔁⭕" : ""} ${it.prompt}`),
+      return el("div", { class: "card q" }, el("div", { class: "q-t" }, `${(V[x.verdict] || ["?"])[0]}${x._retryOk ? " (보충 통과)" : redone[i] ? " → 🔁⭕" : ""} ${it.prompt}`),
         el("div", { class: "note", lang: LANG }, "내 답: " + (CR.answers[i]?.said || "(무응답)") + (CR.answers[i]?.pass ? " (잘못 들은 것으로 넘김)" : "")),
         el("div", { class: "model", lang: LANG }, x.fix || it.expected, " ", sp), x.why_ko ? el("div", { class: "note tip" }, x.why_ko) : null);
     }),
     isTest && !pass
-      ? el("button", { class: left.length ? "secondary" : "primary", style: "width:100%;margin-top:8px", onclick: async () => {
-          // 예전 방식으로 만든 시험(새로 지은 문장)은 이번 주에 말해 본 문장으로 다시 만들어서 봄(154). 못 만들면 같은 문제로 다시.
-          // 서버가 그렇게 낼 줄 알 때만(fromWeekOk) 다시 만들라고 함: 모르는 서버에 시키면 또 새로 지은 문장이 나옴
-          const day = CR.day;
-          if (!CR.pkg.fromWeek && !CR.fwNo) {
-            put(body, el("div", { class: "card" }, thinkingEl("시험을 준비하는 중")));
-            try {
-              let r = await api("/api/course/package", { method: "POST", body: JSON.stringify({ n: day }) });
-              if (r.fromWeekOk && !r.pkg?.fromWeek) {
-                put(body, el("div", { class: "card" }, thinkingEl("이번 주에 말해 본 문장으로 시험을 다시 만드는 중 (20초쯤)")));
-                r = await api("/api/course/package", { method: "POST", body: JSON.stringify({ n: day, regen: true }) });
-              }
-              if (!CR || CR.day !== day) return;
-              if (r.pkg?.fromWeek) {
-                CR = { key: S.course.key, day, step: 0, score: 0, pkg: r.pkg, review: r.review, plan: r.plan, i: 0, answers: [], graded: null, sv: 3 };
-                saveCR(); renderCourse();
-                return;
-              }
-              if (r.fromWeekOk) CR.fwNo = true;
-            } catch (e) { if (!CR || CR.day !== day) return; }
-          }
-          CR.i = 0; CR.answers = []; CR.graded = null; CR.redo = null; CR.tfix = null; CR.tfixed = null; CR_TEST_AUTO = true; saveCR(); renderCourse();
-        } }, "시험 다시 보기")
+      ? el("div", { style: "margin-top:8px" },
+          el("button", { class: "secondary", style: "width:100%", onclick: nextStep }, "▶ 틀린 문형 챙겨서 다음 주로 넘어가기"),
+          el("div", { style: "text-align:center;margin-top:8px" },
+            el("button", { type: "button", class: "spkc-foot-link", onclick: restartFullTest }, `전체 ${items.length}문제 처음부터 다시 보기`)))
       : el("button", { class: left.length ? "secondary" : "primary", style: "width:100%;margin-top:8px", onclick: nextStep }, left.length ? "다시 말하기 건너뛰고 다음" : "다음"));
 }
 
