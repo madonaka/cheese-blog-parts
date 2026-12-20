@@ -25,7 +25,7 @@ const put = (root, ...kids) => root.replaceChildren(...kids.flat(Infinity).filte
 // 언어: 일본어(ja) / 영어(en). 기록은 서버에서 언어별로 따로 쌓인다.
 const APP_VER = (() => {
   const m = /[?&]v=([^&]+)/.exec(document.currentScript?.src || "");
-  return m ? `v${m[1]}` : "v170";
+  return m ? `v${m[1]}` : "v171";
 })();
 let LANG = localStorage.getItem("lang") === "en" ? "en" : "ja";
 const SPEECH = LANG === "en" ? "en-US" : "ja-JP";
@@ -43,6 +43,7 @@ function backBar(label, fn) {
 // 지금 보는 화면에서 한 단계 뒤로. 더 갈 곳이 없으면 false
 function goBack() {
   if (!$("#modal").hidden) { closeModal(); return true; }
+  if (LU) { lumenClose(); return true; }
   if (rec) { try { rec.abort(); } catch {} }
   const v = currentView;
   if (v === "read") {
@@ -1454,6 +1455,7 @@ function renderHome() {
     !S.hasKey ? el("div", { class: "err-msg", style: "margin-left:0" }, ".env 에 ANTHROPIC_API_KEY 가 없어서 수업을 할 수 없어요.") : null,
     el("div", { class: "h", style: "margin-top:0" }, "오늘 할 것"),
     courseCard, reviewRow, listenRow, cont,
+    LANG === "en" ? todo("lumen-row", "💬", "루멘에게 물어보기", "내 기록을 보고 잘하고 있는지, 다음엔 뭘 할지 같이 봐요", lumenOpen) : null,
     idcard, setBar
   );
 }
@@ -11155,6 +11157,146 @@ $("#endBtn").addEventListener("click", () => {
   if (!S.current.turns) { if (confirm("아직 한 마디도 안 했어요. 그냥 끝낼까요?")) endLesson(); return; }
   if (confirm("수업을 끝내고 성적표를 볼까요?")) endLesson();
 });
+
+// ---------- 성과 코치 루멘 (2026-12-20 Claude) ----------
+// 사용자 요청: 「실력이 엉망진창이라 스트레스를 받는데, 중간중간 내 성과를 가지고 방향이나 위안을 삼을 수 있는 대화창」
+// 서버 /api/lumen/state(기록 요약 + 저장된 대화) · /api/lumen/say(흘려보내기) · /api/lumen/reset. 영어 홈에서만 들어옴
+let LU = null; // { pane, feed, input, sending, data, showAll }
+const LU_ASKS = ["내가 진짜 잘하고 있는 거예요?", "지금 제일 약한 게 뭐예요?", "이번 주엔 뭘 먼저 하면 돼요?", "솔직히 너무 힘들어요"];
+function lumenOpen() {
+  if (LU) return;
+  const feed = el("div", { class: "lu-feed" });
+  const input = el("textarea", { class: "lu-input", rows: "1", placeholder: "루멘에게 물어보기", lang: "ko" });
+  const send = el("button", { class: "lu-send", "aria-label": "보내기", onclick: () => lumenSend(input.value) },
+    svgEl('<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M3.4 20.4 21 12 3.4 3.6 3.4 10l12 2-12 2z"/></svg>'));
+  input.addEventListener("input", () => { input.style.height = "auto"; input.style.height = Math.min(120, input.scrollHeight) + "px"; });
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); lumenSend(input.value); } });
+  const pane = el("div", { class: "lu-pane", role: "dialog", "aria-label": "루멘 성과 코치" },
+    el("div", { class: "lu-head" },
+      el("button", { class: "back-btn", onclick: lumenClose }, "‹ 뒤로"),
+      el("div", { class: "lu-title" }, el("span", { class: "lu-ava" }, "L"), el("div", {}, el("b", {}, "루멘"), el("span", {}, "내 기록으로 보는 성과 코치"))),
+      el("button", { class: "lu-new", onclick: lumenRestart, title: "대화를 지우고 새로 시작" }, "새로")),
+    feed,
+    el("div", { class: "lu-dock" }, input, send));
+  document.body.append(pane);
+  document.body.classList.add("lu-on");
+  LU = { pane, feed, input, sending: false, data: null, showAll: false };
+  lumenLoad();
+}
+function lumenClose() {
+  if (!LU) return;
+  LU.pane.remove();
+  document.body.classList.remove("lu-on");
+  LU = null;
+}
+async function lumenLoad() {
+  const lu = LU;
+  put(lu.feed, el("div", { class: "card" }, thinkingEl("기록을 모으는 중")));
+  try {
+    const d = await api("/api/lumen/state", { method: "POST", body: JSON.stringify({ client: { spokenTotal: getSpokenStats().total } }) });
+    if (LU !== lu) return;
+    lu.data = d;
+    lumenRender();
+    if (!d.msgs.length) lumenSend("", true);
+  } catch (e) {
+    if (LU !== lu) return;
+    put(lu.feed, el("div", { class: "err-msg", style: "margin-left:0" }, e.message), el("button", { class: "primary", onclick: lumenLoad }, "다시 불러오기"));
+  }
+}
+function lumenSummaryCard() {
+  const d = LU.data;
+  const chips = el("div", { class: "lu-chips" }, (d.chips || []).map((c) => el("div", { class: "lu-chip" }, el("span", {}, c.k), el("b", {}, c.v), el("em", {}, c.sub || ""))));
+  const rows = lumenFacts(d.summary);
+  const more = el("button", { class: "lu-more", onclick: () => { LU.showAll = !LU.showAll; lumenRender(); } }, LU.showAll ? "근거 접기 ▲" : "루멘이 보는 기록 전부 ▼");
+  return el("div", { class: "card lu-sum" }, el("div", { class: "lab blue" }, "내 기록 요약"), chips, more,
+    LU.showAll ? el("div", { class: "lu-facts" }, rows.map(([k, v]) => el("div", {}, el("b", {}, k), el("span", {}, v)))) : null);
+}
+function lumenFacts(s) {
+  const a = s.activity, c = s.course, rv = s.review, t = s.talk, l = s.listen;
+  const out = [["꾸준함", `공부한 날 ${a.activeDays}일 · 연속 ${a.streak}일 · 처음 1주 ${a.first7}일 → 그 전 주 ${a.prev7}일 → 최근 1주 ${a.last7}일`]];
+  if (c) {
+    out.push(["코스", `${c.name} ${c.done}/${c.total}회차 · 최근 1주 ${c.doneLast7}회차 (주 ${c.perWeek}회 목표)`]);
+    out.push(["주간 시험", c.tests.length ? c.tests.map((x) => `${x.n}회차 ${x.passed ? "통과" : "미통과"}${x.firstPct != null ? ` ${x.firstPct}점` : ""}`).join(" · ") : "아직 없음"]);
+    out.push(["문형 (안 보고 말하기)", `배운 ${c.lessonsDone}개 중 자리 잡음 ${c.pats.solid} · 한 번 맞힘 ${c.pats.once} · 회복 중 ${c.pats.shaky} · 확인 전 ${c.pats.untested}`]);
+  }
+  if (rv) out.push(["복습함", `${rv.total}개 중 복습한 것 ${rv.studied} · 자리 잡음 ${rv.settled} · 정답률 ${rv.accAll ?? "-"}% (최근 1주 ${rv.last7.acc ?? "-"}%, ${rv.last7.answered}개)`]);
+  out.push(["약점 노트", `${s.weak.total}개 중 졸업 ${s.weak.mastered}`]);
+  out.push(["회화", t ? `${t.count}번 · 평균 점수 ${t.firstAvg} → ${t.recentAvg} · 문장 길이 ${t.firstLen} → ${t.recentLen}자` : "기록 없음"]);
+  out.push(["듣기", l ? `${l.count}편 · 정답률 ${l.firstAcc}% → ${l.recentAcc}%` : "기록 없음"]);
+  return out;
+}
+function lumenBubble(m) {
+  const mine = m.r === "u";
+  return el("div", { class: "lu-msg " + (mine ? "me" : "ai") }, mine ? null : el("span", { class: "lu-ava sm" }, "L"), el("div", { class: "lu-b" }, m.t));
+}
+function lumenRender() {
+  const lu = LU;
+  const d = lu.data;
+  const lastDay = d.lastAt ? new Date(Date.parse(d.lastAt) + 9 * 3600e3).toISOString().slice(0, 10) : "";
+  const stale = d.msgs.length && lastDay && todayKeyLocal() !== lastDay && !lu.sending;
+  put(lu.feed,
+    lumenSummaryCard(),
+    d.msgs.map(lumenBubble),
+    lu.live || null,
+    stale ? el("button", { class: "challenge todo lu-again", onclick: () => lumenSend("", true) }, el("span", { class: "ico" }, "↻"), el("div", {}, el("b", {}, "오늘 기록으로 다시 이야기하기"), el("span", {}, "지난번 뒤로 무엇이 달라졌는지 봐 줘요"))) : null,
+    d.msgs.length && !lu.sending ? el("div", { class: "lu-asks" }, LU_ASKS.map((q) => el("button", { onclick: () => lumenSend(q) }, q))) : null);
+  requestAnimationFrame(() => { lu.feed.scrollTop = lu.feed.scrollHeight; });
+}
+async function lumenSend(text, open = false) {
+  const lu = LU;
+  if (!lu || lu.sending) return;
+  text = String(text || "").trim();
+  if (!text && !open) return;
+  lu.sending = true;
+  lu.input.value = ""; lu.input.style.height = "auto";
+  if (text) lu.data.msgs.push({ r: "u", t: text, at: new Date().toISOString() });
+  const body = el("div", { class: "lu-b" }, thinkingEl(open ? "기록을 보는 중" : ""));
+  lu.live = el("div", { class: "lu-msg ai" }, el("span", { class: "lu-ava sm" }, "L"), body);
+  lumenRender();
+  let got = "";
+  try {
+    const res = await fetch(API_BASE + "/api/lumen/say", { method: "POST", headers: headersFor(), body: JSON.stringify({ text, open, client: { spokenTotal: getSpokenStats().total } }) });
+    if (res.status === 401 && IS_REMOTE) { goLogin(); return; }
+    if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.error || `오류 ${res.status}`); }
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "", done = null;
+    for (;;) {
+      const { value, done: end } = await reader.read();
+      if (value) buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        if (msg.type === "delta") { got += msg.t; if (LU === lu) { body.textContent = got; lu.feed.scrollTop = lu.feed.scrollHeight; } }
+        else if (msg.type === "error") throw new Error(msg.error);
+        else if (msg.type === "done") done = msg;
+      }
+      if (end) break;
+    }
+    if (!done) throw new Error("응답이 끊겼어요. 다시 해 주세요.");
+    if (LU !== lu) return;
+    lu.data.msgs = done.msgs;
+    lu.data.lastAt = new Date().toISOString();
+    lu.lastCost = done.cost;
+  } catch (e) {
+    if (LU !== lu) return;
+    if (text) { lu.data.msgs.pop(); lu.input.value = text; }
+    toast(e.message || "답을 받지 못했어요.");
+  } finally {
+    if (LU === lu) { lu.sending = false; lu.live = null; lumenRender(); }
+  }
+}
+async function lumenRestart() {
+  if (!LU || LU.sending) return;
+  if (!confirm("지금까지 루멘과 나눈 대화를 지우고 새로 시작할까요? (공부 기록은 그대로예요)")) return;
+  try { await api("/api/lumen/reset", { method: "POST", body: "{}" }); } catch (e) { toast(e.message); return; }
+  if (!LU) return;
+  LU.data.msgs = [];
+  lumenRender();
+  lumenSend("", true);
+}
 
 // ---------- 탭 ----------
 let currentView = "home";
