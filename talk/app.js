@@ -740,7 +740,9 @@ let TTS_BROKEN = false; // 서버 인증 없음/월 한도 초과 시 세션 중
 let TTS_WARNED = false;
 // 영어: Chirp 3 HD, 억양 4가지 × 여2·남2 (12/9). 열쇠 앞머리가 억양(없으면 미국). 서버 VOICE_CATALOG 와 열쇠를 맞출 것
 const TTS_ACCENTS = [["us", "🇺🇸 미국"], ["uk", "🇬🇧 영국"], ["in", "🇮🇳 인도"], ["au", "🇦🇺 호주"]];
+const TTS_ACCENT_KEYS = TTS_ACCENTS.map(([a]) => a);
 const accentOf = (k) => (/^(uk|in|au)_/.exec(k || "") || [, "us"])[1];
+const voiceGender = (k) => /_(m|m2)$|^(m|m2)$/.test(k || "") ? "m" : "f";
 const TTS_VOICES = LANG === "en" ? [
   ["random", "🎲 랜덤 (억양 섞기)"],
   ["f", "여성 1 · 따뜻함"], ["f2", "여성 2 · 산뜻함"], ["m", "남성 1 · 경쾌함"], ["m2", "남성 2 · 친근함"],
@@ -757,6 +759,35 @@ const TTS_VOICES = LANG === "en" ? [
 const TTS_VOICE_POOL = TTS_VOICES.map(([k]) => k).filter((k) => k !== "random");
 const ttsEngine = () => getPref("ttsEngine", "google");
 const ttsVoice = () => getPref("ttsVoice", "f");
+// 영어 억양 다중 선택(예: ["us", "uk", "au"]). 저장값이 없으면 기존 ttsVoice 설정에서 호환 도출
+function ttsAccents() {
+  if (LANG !== "en") return [];
+  const raw = getPref("ttsAccents", "");
+  if (raw) {
+    const set = new Set(String(raw).split(",").map((x) => x.trim()).filter((a) => TTS_ACCENT_KEYS.includes(a)));
+    if (set.size) return TTS_ACCENT_KEYS.filter((a) => set.has(a));
+  }
+  const v = ttsVoice();
+  if (v === "random" || v === "mix_f" || v === "mix_m") return [...TTS_ACCENT_KEYS];
+  return [accentOf(v)];
+}
+function setTtsAccents(list) {
+  const set = new Set((list || []).filter((a) => TTS_ACCENT_KEYS.includes(a)));
+  const ordered = TTS_ACCENT_KEYS.filter((a) => set.has(a));
+  if (!ordered.length) return null;
+  setPref("ttsAccents", ordered.join(","));
+  return ordered;
+}
+function ttsVoicePool(accents = ttsAccents()) {
+  if (LANG !== "en") return TTS_VOICE_POOL;
+  const set = new Set(accents);
+  const sub = TTS_VOICE_POOL.filter((k) => set.has(accentOf(k)));
+  return sub.length ? sub : TTS_VOICE_POOL;
+}
+function listenVoiceSig() {
+  const v = ttsVoice();
+  return LANG === "en" ? `${ttsAccents().join("-")}_${v}` : v;
+}
 const useGoogleTts = () => ttsEngine() !== "browser" && !TTS_BROKEN;
 const GTTS = { el: null, gen: 0, mem: new Map(), inflight: new Map() };
 // 목소리를 바꾸며 캐시 이름을 올렸으니 예전 캐시는 지움(폰 저장 공간)
@@ -768,8 +799,15 @@ function ttsHash(s) {
   return (h >>> 0).toString(36);
 }
 function resolveTtsVoice(clean, voice = ttsVoice()) {
-  if (voice === "random") return TTS_VOICE_POOL[parseInt(ttsHash(clean), 36) % TTS_VOICE_POOL.length];
-  return TTS_VOICE_POOL.includes(voice) ? voice : TTS_VOICE_POOL[0];
+  const pool = ttsVoicePool();
+  if (voice === "random") return pool[parseInt(ttsHash(clean), 36) % pool.length];
+  if (voice === "mix_f" || voice === "mix_m") {
+    const g = voice === "mix_m" ? "m" : "f";
+    const gp = pool.filter((k) => voiceGender(k) === g);
+    const use = gp.length ? gp : pool;
+    return use[parseInt(ttsHash(clean), 36) % use.length];
+  }
+  return TTS_VOICE_POOL.includes(voice) ? voice : (pool[0] || TTS_VOICE_POOL[0]);
 }
 function gttsRate(slow = false) {
   const lv = M?.LEVELS?.[(S?.current?.level || pick.level || 1) - 1] || { rate: 1 };
@@ -1215,25 +1253,68 @@ function openSettingsModal() {
       openSettingsModal();
       speak(LANG === "en" ? "Hello! Let's practice together today." : "こんにちは。今日も頑張りましょう。");
     } }, t))),
-    ...(ttsEngine() !== "browser" ? [
-      el("div", { class: "h" }, "원어민 목소리"),
-      // 영어는 억양부터 고르고, 그 억양의 여2·남2 를 보여 줌
-      ...(LANG === "en" ? [el("div", { class: "chips" }, TTS_ACCENTS.map(([a, t]) => el("button", { class: "chip" + (ttsVoice() !== "random" && accentOf(ttsVoice()) === a ? " on" : ""), onclick: () => {
-        const k = a === "us" ? "f" : a + "_f";
-        setPref("ttsVoice", k); TTS_BROKEN = false; TTS_WARNED = false; LA.failed = null;
-        openSettingsModal();
-        speak("Hello! Let's practice together today.", { voice: k });
-      } }, t)))] : []),
-      el("div", { class: "chips" }, TTS_VOICES.filter(([k]) => LANG !== "en" || k === "random" || accentOf(k) === (ttsVoice() === "random" ? "us" : accentOf(ttsVoice()))).map(([k, t]) => el("button", { class: "chip" + (ttsVoice() === k ? " on" : ""), onclick: () => {
-        setPref("ttsVoice", k); TTS_BROKEN = false; TTS_WARNED = false; LA.failed = null;
-        openSettingsModal();
-        const sampleVoice = k === "random" ? TTS_VOICE_POOL[Math.floor(Math.random() * TTS_VOICE_POOL.length)] : k;
-        speak(LANG === "en" ? "Hello! Let's practice together today." : "こんにちは。今日も頑張りましょう。", { voice: sampleVoice });
-      } }, t))),
-      el("div", { class: "level-desc" }, TTS_BROKEN
-        ? "현재 서버에서 Google 음성을 불러올 수 없어 브라우저 음성으로 자동 전환된 상태예요. 위 버튼을 다시 눌러 재시도할 수 있어요."
-        : "🎲 랜덤을 고르면 문장·수업마다 여러 원어민 목소리" + (LANG === "en" ? "(미국·영국·인도·호주 16명)" : "(남·녀 4명)") + "가 번갈아 나오며, 한 번 들은 문장은 기기에 캐시되어 즉시 재생돼요."),
-    ] : [
+    ...(ttsEngine() !== "browser" ? (() => {
+      const curAcc = LANG === "en" ? ttsAccents() : [];
+      const curV = ttsVoice();
+      const multiAcc = LANG === "en" && curAcc.length > 1;
+      const accNames = curAcc.map((a) => (TTS_ACCENTS.find(([k]) => k === a)?.[1] || a).replace(/^[^\s]+\s/, "")).join(" · ");
+      const resetListenCache = () => { TTS_BROKEN = false; TTS_WARNED = false; LA.failed = null; LA.id = null; LA.sig = null; audioStop(); };
+      const voiceChips = multiAcc
+        ? [["random", "🎲 남·녀 모두 섞기"], ["mix_f", "👩 여성만 섞기"], ["mix_m", "👨 남성만 섞기"]]
+        : TTS_VOICES.filter(([k]) => LANG !== "en" || k === "random" || accentOf(k) === curAcc[0])
+            .map(([k, t]) => k === "random" && LANG === "en" ? [k, `🎲 랜덤 (${accNames} 섞기)`] : [k, t]);
+      const sampleFor = (vKey, accs) => {
+        const pool = ttsVoicePool(accs);
+        if (vKey === "random") return pool[Math.floor(Math.random() * pool.length)];
+        if (vKey === "mix_f" || vKey === "mix_m") {
+          const gp = pool.filter((k) => voiceGender(k) === (vKey === "mix_m" ? "m" : "f"));
+          const u = gp.length ? gp : pool;
+          return u[Math.floor(Math.random() * u.length)];
+        }
+        return vKey;
+      };
+      return [
+        el("div", { class: "h" }, LANG === "en" ? "원어민 목소리 (억양 여러 개 동시 선택 · 듣기에도 적용)" : "원어민 목소리 (수업·듣기 전체 적용)"),
+        ...(LANG === "en" ? [el("div", { class: "chips" }, TTS_ACCENTS.map(([a, t]) => el("button", { class: "chip" + (curAcc.includes(a) ? " on" : ""), onclick: () => {
+          const on = curAcc.includes(a);
+          if (on && curAcc.length <= 1) { toast("억양은 최소 1개 이상 선택해 주세요"); return; }
+          const nextAcc = setTtsAccents(on ? curAcc.filter((x) => x !== a) : [...curAcc, a]);
+          if (!nextAcc) return;
+          let nextV = curV;
+          if (nextAcc.length > 1) {
+            if (!["random", "mix_f", "mix_m"].includes(nextV)) nextV = "random";
+          } else {
+            const onlyAcc = nextAcc[0];
+            if (nextV === "mix_f") nextV = onlyAcc === "us" ? "f" : `${onlyAcc}_f`;
+            else if (nextV === "mix_m") nextV = onlyAcc === "us" ? "m" : `${onlyAcc}_m`;
+            else if (nextV !== "random" && accentOf(nextV) !== onlyAcc) {
+              const g = voiceGender(nextV);
+              nextV = onlyAcc === "us" ? g : `${onlyAcc}_${g}`;
+            }
+          }
+          setPref("ttsVoice", nextV);
+          resetListenCache();
+          openSettingsModal();
+          const previewAcc = on ? nextAcc[0] : a;
+          const previewV = !on ? (previewAcc === "us" ? "f" : `${previewAcc}_f`) : sampleFor(nextV, nextAcc);
+          speak("Hello! Let's practice together today.", { voice: previewV });
+        } }, t)))] : []),
+        el("div", { class: "chips" }, voiceChips.map(([k, t]) => el("button", { class: "chip" + (curV === k ? " on" : ""), onclick: () => {
+          setPref("ttsVoice", k);
+          if (LANG === "en" && !["random", "mix_f", "mix_m"].includes(k)) setTtsAccents([accentOf(k)]);
+          resetListenCache();
+          openSettingsModal();
+          speak(LANG === "en" ? "Hello! Let's practice together today." : "こんにちは。今日も頑張りましょう。", { voice: sampleFor(k, LANG === "en" ? ttsAccents() : []) });
+        } }, t))),
+        el("div", { class: "level-desc" }, TTS_BROKEN
+          ? "현재 서버에서 Google 음성을 불러올 수 없어 브라우저 음성으로 자동 전환된 상태예요. 위 버튼을 다시 눌러 재시도할 수 있어요."
+          : LANG === "en"
+            ? (multiAcc
+                ? `선택한 ${accNames} 억양(${ttsVoicePool(curAcc).length}명)이 수업·듣기 대화에 골고루 섞여 나와요. 한 번 들은 문장은 기기에 캐시되어 즉시 재생돼요.`
+                : `${accNames} 억양 원어민 목소리가 수업과 듣기·읽기 전체에 적용돼요. 억양을 여러 개 누르면 미국·영국·호주 등을 동시에 섞어 들을 수 있어요.`)
+            : "고른 원어민 목소리가 수업과 듣기·읽기 전체에 적용돼요. 🎲 랜덤은 남·녀 4명이 번갈아 나오며, 한 번 들은 문장은 기기에 캐시되어 즉시 재생돼요."),
+      ];
+    })() : [
       el("div", { class: "h" }, "브라우저 목소리"),
       el("div", { class: "voice-row", style: "margin-top:0" }, sel),
     ]),
@@ -2649,7 +2730,7 @@ function renderPage(feed) {
   put(feed, pageBar,
     PG.praise && me ? el("button", { type: "button", class: "page-praise", onclick: () => { PG.fb = true; PG.praise = false; renderLesson(); } }, el("b", {}, "✓ 방금 답은 자연스러웠어요"), el("span", {}, "내 답 보기 ›")) : null,
     turnNo === 0 && video ? videoEl(video.video) : null, aiEl(lastAi, true),
-    el("div", { class: "page-hint" }, "아래 🎤를 눌러 대답하세요. 막히면 💡 힌트"));
+    lastAi?.wrap_up ? null : el("div", { class: "page-hint" }, "아래 🎤를 눌러 대답하세요. 막히면 💡 힌트"));
   if (PG_SPOKEN !== lastAi.reply_ja && turnNo > 0) { PG_SPOKEN = lastAi.reply_ja; playReply(lastAi.reply_ja); }
   else PG_SPOKEN = lastAi.reply_ja;
 }
@@ -2662,8 +2743,11 @@ function renderLesson() {
   feed.classList.toggle("paged", LV === "page");
   // 한 장씩 보기에서 교정 장이거나 진행 중인 1:1 대화가 없으면 하단 입력줄(중복 마이크)을 숨김
   const live = !!S.current && !TALK_HUB;
+  const disp = live ? S.current.display || [] : [];
+  const lastMsg = disp[disp.length - 1];
+  const wrapped = !!(lastMsg?.role === "ai" && lastMsg.wrap_up);
   document.body.classList.toggle("in-lesson", currentView === "lesson" && live);
-  $("#dock").hidden = !live || (LV === "page" && PG.fb);
+  $("#dock").hidden = !live || (LV === "page" && PG.fb) || wrapped;
   if (LV === "page" && live) { renderPage(feed); feed.scrollTop = 0; return; }
   const d = live ? S.current.display || [] : [];
   d.forEach((t, i) => feed.append(t.role === "ai" ? aiEl(t, i === d.length - 1) : t.role === "video" ? videoEl(t.video) : meEl(t)));
@@ -2862,9 +2946,17 @@ function aiEl(t, latest = false) {
       el("div", { class: "ai-tools" }, ptools, subBtn, koBtn, starBtn({ text: t.reply_ja || "", meaning_ko: t.reply_ko || "", kind: "sentence" }), n ? el("span", { class: "tool", style: "border:0;color:var(--gold)" }, `어려운 말 ${n}개`) : null),
       text, koLine, hard)));
   if (t.task_ko) wrap.append(el("div", { class: "task" }, t.task_ko));
-  if (latest && t.wrap_up) wrap.append(el("div", { class: "wrap-card" }, el("b", {}, "🏁 대화 끝"), el("div", { class: "note" }, "성적표를 보고, 이번 대화에서 틀린 문장을 다시 말하는 연습으로 마무리해요."),
+  if (latest && t.wrap_up) wrap.append(el("div", { class: "wrap-card" },
+    el("b", {}, CR?.inTalk ? "🏁 미니 회화 끝" : "🏁 대화 끝"),
+    el("div", { class: "note" }, "성적표를 보고, 이번 대화에서 틀린 문장을 다시 말하는 연습으로 마무리해요."),
     el("button", { class: "primary", onclick: () => endLesson() }, "끝내고 성적표 · 고쳐 말하기 연습")));
-  else if (latest && t.next?.mission_ko) wrap.append(missionCard(t.next));
+  else if (latest && t.next?.mission_ko) {
+    wrap.append(missionCard(t.next));
+    const goals = S.current?.goals || [];
+    if (goals.length && goals.every((g) => g.done)) {
+      wrap.append(el("button", { type: "button", class: "secondary", style: "width:100%;margin-top:8px", onclick: () => endLesson() }, "✓ 할 일을 다 했어요 · 여기서 끝내기"));
+    }
+  }
   return wrap;
 }
 
@@ -3737,7 +3829,13 @@ function toggleCoach(onChange) {
   const cur = activeCoach();
   const next = list[(list.findIndex((c) => c.id === cur.id) + 1) % list.length];
   setPref("coachId", next.id);
-  setPref("ttsVoice", next.voice);
+  if (LANG === "en") {
+    const accs = ttsAccents();
+    if (accs.length > 1) setPref("ttsVoice", next.voice === "m" ? "mix_m" : "mix_f");
+    else setPref("ttsVoice", accs[0] === "us" ? next.voice : `${accs[0]}_${next.voice}`);
+  } else {
+    setPref("ttsVoice", next.voice);
+  }
   preloadCoach(next);
   toast(`원어민 코치: ${next.name} (${next.role})`);
   onChange?.(next);
@@ -4324,6 +4422,8 @@ function mountKaraoke(hostEl, text, { reading = "", keys = [], maskMode = "open"
 
 // 스픽 스타일 실시간 스피킹 드릴 카드 (3단계 가림 + 실시간 파란 카라오케 + 시안 일치 클린 레이아웃 + 녹음 취소/재시도)
 function speakDrillCard({ target, reading = "", ko = "", stageLabel = "", maskMode = "open", keys = [], forceBlank = "", limit = 5, onDone, autoPlayAudio = false, showAvatar = true, onMicStart = null, onPeekHint = null, cleanStage = false, onPrev = null, onSkip = null, canPrev = false, passCheck = null, autoMic = false, koOrder = "", coverOnSpeak = false, quietStop = 0, micAfterAudio = false }) {
+  ko = fixEnGenderKo(target, ko, { hintIfMissing: true });
+  koOrder = fixEnGenderKo(target, koOrder);
   const sentHost = el("div");
   const kar = mountKaraoke(sentHost, target, { reading, keys, maskMode, forceBlank });
   const pill = el("span", { class: "spk-pill" }, "🎤 눌러서 말하기");
@@ -5157,7 +5257,7 @@ function stepEnLesson(body) {
           target: sc.en,
           top: topSlot(true),
           main: ok || !said ? sent : pronDiff(sc.en, said, scRd).node,
-          notes: sc.ko ? el("div", { class: "spkc-res-ko" }, sc.ko) : null,
+          notes: sc.ko ? el("div", { class: "spkc-res-ko" }, fixEnGenderKo(sc.en, sc.ko, { hintIfMissing: true })) : null,
           heard: ok ? "" : said ? "내 말: " + said : "듣고 나서 🎤를 눌러 따라 말해 보세요",
           onNext: () => go(i + 1),
           onRetry: () => { clearTimeout(CR_LES_TIMER); stopSpeak(); CR.lesRetry = true; renderCourse(); },
@@ -5430,15 +5530,49 @@ function stepEnPrepDrill(body) {
 function isEnFoundation() {
   return LANG === "en" && ["intro", "basic"].includes(CR?.key || S?.course?.key || "");
 }
+// 영어 한글 자막·어순에서 he/she 성별이 가려지지 않게 보정(이미 저장된 회차에도 즉시 적용, 사용자 지적 2026-12-19)
+// 「그 사람」「그분」은 받침 유무에 맞춰 조사까지 「그 여자」「그 남자」로 바꾸고, 주어가 아예 빠져 성별 단서가 없으면 뒤에 (그 여자)/(그 남자) 힌트를 붙임
+function fixEnGenderKo(en, ko, { hintIfMissing = false } = {}) {
+  const text = String(ko || "");
+  if (LANG !== "en" || !text || !en) return text;
+  const s = String(en);
+  const hasShe = /\b(?:she|she's|she'll|she'd|her|hers|herself)\b/i.test(s);
+  const hasHe = /\b(?:he|he's|he'll|he'd|him|his|himself)\b/i.test(s);
+  if (hasShe === hasHe) return text;
+  const label = hasShe ? "그 여자" : "그 남자";
+  const josaMap = {
+    "은": "는", "을": "를", "과": "와", "으로": "로",
+    "이랑": "랑", "이나": "나", "이에요": "예요", "이잖": "잖",
+    "이야": "야", "이라": "라", "이면": "면", "이든": "든",
+    "아": "야", "이": "가", "": "",
+  };
+  let changed = false;
+  let out = text.replace(/「(?:그\s*사람|그분)」(은|을|과|으로|이랑|이나|이에요|이잖|이야|이라|이면|이든|아|이(?=\s|$|[.,!?/])|)/g, (_, josa) => {
+    changed = true;
+    return `「${label}」` + (josaMap[josa] ?? josa);
+  });
+  out = out.replace(/(?:그\s*사람|그분)(은|을|과|으로|이랑|이나|이에요|이잖|이야|이라|이면|이든|아|이(?=\s|$|[.,!?/])|)/g, (_, josa) => {
+    changed = true;
+    return label + (josaMap[josa] ?? josa);
+  });
+  if (!changed && hintIfMissing) {
+    const hasCue = hasShe
+      ? /(여자|그녀|엄마|어머니|누나|언니|여동생|아내|딸|할머니|이모|고모|숙모|아가씨|아주머니|소녀|여직원)/.test(out)
+      : /(남자|그가|그는|그를|그의|그에게|아빠|아버지|형|오빠|남동생|남편|아들|할아버지|삼촌|아저씨|소년|남직원)/.test(out);
+    if (!hasCue) out = `${out} (${label})`;
+  }
+  return out;
+}
 // 영어 순서로 끊은 한국어(입문·기초반): 「나는 / 피곤해요 / 오늘」. 자연스러운 한국어(오늘 피곤해요)와 영어 사이의 계단.
 // 문장에 딸려 온 것(own)이 있으면 그것, 없으면 문형 수업이 만들어 둔 목록(lesson.ords)에서 찾음
 const normOrd = (t) => String(t || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
 function enOrdOf(sentence, own = "") {
   if (!isEnFoundation()) return "";
-  if (own && own.includes("/")) return own;
+  if (own && own.includes("/")) return fixEnGenderKo(sentence, own);
   const key = normOrd(sentence);
   if (!key) return "";
-  return (CR?.pkg?.lecture?.lesson?.ords || []).find((x) => normOrd(x.en) === key)?.ord || "";
+  const raw = (CR?.pkg?.lecture?.lesson?.ords || []).find((x) => normOrd(x.en) === key)?.ord || "";
+  return raw ? fixEnGenderKo(sentence, raw) : "";
 }
 // 문장을 뜻 덩어리로 나눈 것: [{ en: "at home", ko: "집에 있어요" }, …]. 문형 수업이 만들어 둔 것(lesson.ords 의 parts·ord)을 쓰되,
 // 덩어리를 이었을 때 원문과 같을 때만 믿음. 패턴 연습의 조각과 자리 이름표에 씀(기계로 자르면 I'm at | home 처럼 잘못 잘림)
@@ -5450,7 +5584,7 @@ function enPartsOf(sentence) {
   const en = hit.parts.split("/").map((x) => x.trim()).filter(Boolean);
   const ko = String(hit.ord || "").split("/").map((x) => x.trim()).filter(Boolean);
   if (en.length < 2 || en.length > 6 || normOrd(en.join(" ")) !== key) return null;
-  return en.map((e, k) => ({ en: e, ko: ko.length === en.length ? ko[k] : "" }));
+  return en.map((e, k) => ({ en: e, ko: ko.length === en.length ? fixEnGenderKo(sentence, ko[k]) : "" }));
 }
 function ordLineEl(ord) {
   const parts = String(ord || "").split("/").map((x) => x.trim()).filter(Boolean);
@@ -6161,7 +6295,7 @@ let CR_TEST_AUTO = false;    // 시험 안에서 넘어온 화면에서만 마�
 function stepDrills(body, key) {
   if (key !== "test") return stepCourseBlitz(body);
   const list = CR.pkg.drills;
-  if (CR.graded) return showGraded(body, list.map((d) => ({ kind: "ko2ja", prompt: d.ko, expected: d.ja, reading: d.reading || "" })), true);
+  if (CR.graded) return showGraded(body, list.map((d) => ({ kind: "ko2ja", prompt: fixEnGenderKo(d.ja, d.ko, { hintIfMissing: true }), expected: d.ja, reading: d.reading || "" })), true);
   if (CR.tfix && list[CR.tfix.i]) return testFixCard(body, list);
   const rt = CR.testRetry;
   const activeLen = rt ? rt.q.length : list.length;
@@ -6230,8 +6364,9 @@ function stepDrills(body, key) {
     const headOf = (extra) => el("div", { class: "h" }, rt ? `보충 시험 ${pos + 1} / ${activeLen} (원래 ${n + 1}번)${extra}` : `주간 시험 ${pos + 1} / ${activeLen}${extra}`);
     const pi = d.pat_ko || LANG !== "ja" ? null : patOf(d.ja, weekPlans());
     const cue = d.pat_ko ? patCue(d.ja, d.ko, { pattern: d.pat, pattern_ko: d.pat_ko }) : pi && !koHasCue(d.ko, pi.ko) ? { tag: "문형 뜻", text: pi.ko } : null;
+    const promptKo = fixEnGenderKo(d.ja, d.ko, { hintIfMissing: true });
     put(body, headOf(` · ${TEST_SEC}초 안에 말하면 +3`),
-      answerCard({ prompt: d.ko, sub: cue ? `${cue.tag} · ${cue.text}` : "", limit: TEST_SEC, big: true, expect: d.ja, expectReading: d.reading || "", autoMic: true, quietStop: TEST_QUIET_MS, onDone: (said, sec) => {
+      answerCard({ prompt: promptKo, sub: cue ? `${cue.tag} · ${cue.text}` : "", limit: TEST_SEC, big: true, expect: d.ja, expectReading: d.reading || "", autoMic: true, quietStop: TEST_QUIET_MS, onDone: (said, sec) => {
         // 바로 판정(모범과 같은지). 뜻이 통하는 다른 표현은 끝에 AI 채점이 따로 인정해 줌
         const okNow = judgeSpeech(d.ja, said, d.reading || "").ok;
         CR.answers[n] = { said, sec, ok: okNow };
@@ -6245,7 +6380,7 @@ function stepDrills(body, key) {
           el("div", { class: "verdict v-ok" }, `⭕ 정답${sec <= TEST_SEC ? ` · ⚡${sec.toFixed(1)}초` : ""}`),
           el("div", { class: "model", lang: LANG }, d.ja),
           LANG === "ja" && d.reading ? el("div", { class: "note", style: "text-align:center" }, d.reading) : null,
-          el("div", { class: "note", style: "text-align:center" }, d.ko),
+          el("div", { class: "note", style: "text-align:center" }, promptKo),
           nextBtn);
         put(body, headOf(""), okCard);
         // 맞히면 저절로 다음 문제로. 문장을 더 보려고 카드를 건드리면 멈춤
@@ -6314,7 +6449,7 @@ function testFixCard(body, list) {
       label: mine ? (mix ? "문형이 달라요" : j.why || "모범 답과 달라요") : "말이 들리지 않았어요",
       target: d.ja,
       main: mine ? pronDiff(d.ja, mine, reading).node : sent,
-      notes: el("div", {}, el("div", { class: "spkc-res-ko" }, d.ko), mix ? el("div", { class: "pat-mix" }, mix.replace("문형이 달라요. ", "")) : null),
+      notes: el("div", {}, el("div", { class: "spkc-res-ko" }, fixEnGenderKo(d.ja, d.ko, { hintIfMissing: true })), mix ? el("div", { class: "pat-mix" }, mix.replace("문형이 달라요. ", "")) : null),
       heard: mine ? "내 말: " + mine : "",
       onRetry: startGo,
       onNext: next,
@@ -6548,8 +6683,8 @@ function coldItems(items) {
 // 사용자 지적(12/12): 발음에만 치중하고 「어느 때에 어느 문형을 쓰는지」 감각을 기르는 연습이 없다. 못 받으면(예전 서버 · 오류) 한국어만 보고 말하기 그대로
 function fetchSits() {
   const B = CR?.blitz;
-  // 영어도 켬(161, 사용자 12/13: 「영어도 같은 문제가 발생하지 않게」). 156 때는 일본어에만 넣었음
-  if (!B || CR.study) return;
+  // 상황 보고 말하기는 일본어 비슷한 문형 구분용. 영어는 억지 상황 대신 한국어 뜻을 보고 말함(사용자 지적 2026-12-19)
+  if (LANG !== "ja" || !B || CR.study) return;
   const cold = B.items.filter((x) => x.cold && !x.sit_ko);
   if (!cold.length) return;
   const day = CR.day, key = CR.key;
@@ -6729,8 +6864,10 @@ function stepCourseBlitz(body) {
   const setTag = it.setNo ? `세트 ${it.setNo}` : (it.tag || "");
   const tagPill = it.tag && /^(단어장|확장|🏷|✨)/.test(it.tag) ? ` · ${it.tag}` : "";
   const inChain = !!B.chainMode && B.mode === "main" && !!it.chain;
+  const sitOn = LANG === "ja" && !!it.sit_ko;
+  const koText = fixEnGenderKo(it.ja, it.ko, { hintIfMissing: true });
   const stageLabel = it.cold && B.mode === "main"
-    ? `마무리 ${it.coldNo}/${it.coldN} · ${it.sit_ko ? "상황 보고 말하기" : "한국어만 보고 말하기"}`
+    ? `마무리 ${it.coldNo}/${it.coldN} · ${sitOn ? "상황 보고 말하기" : "한국어만 보고 말하기"}`
     : inChain
     ? `${it.tag ? it.tag + " · " : ""}${it.stepNo}/${it.stepN} · ${it.stepNo === 1 ? "바탕 문장" : "바꿔 말하기"}`
     : ({
@@ -6808,8 +6945,8 @@ function stepCourseBlitz(body) {
       onDone: (said, sec, audioUrl) => {
         const diff = pronDiff(it.ja, said, it.reading || "");
         const jg = judgeSpeech(it.ja, said, it.reading || "");
-        // 상황 문제: 낱말이 모범 문장과 달라도 문형을 맞게 골랐으면 통과(모범 문장과 견줘 보여 줌)
-        const sitMain = !!it.sit_ko && B.mode === "main";
+        // 상황 문제(일본어): 낱말이 모범 문장과 달라도 문형을 맞게 골랐으면 통과(모범 문장과 견줘 보여 줌)
+        const sitMain = sitOn && B.mode === "main";
         if (!jg.ok && it.cold) { const mix = patMixNote(it.ja, said, it.old ? { pattern: it.pat, pattern_ko: it.pat_ko } : CR.plan); if (mix) jg.why = sitMain ? mix.replace("문형이 달라요. ", "모범 답과 다른 문형이에요. ") : mix; }
         const pct = jg.pct;
         const patPass = !jg.ok && sitMain && sitPatOk(it, said);
@@ -6907,7 +7044,7 @@ function stepCourseBlitz(body) {
             }, () => { if (patWait) patLog([{ d: patWait, ok: false, ja: it.ja }]); }) : null,
             ok && !patPass ? el("div", { class: "spk-stage", style: "min-height:0;padding:0" }, doneSent) : diff.node,
             LANG === "ja" && it.reading ? el("div", { class: "spk-reading" }, it.reading) : null,
-            el("div", { class: "spk-hint-row" }, el("span", { class: "spk-hint-tag" }, "Hint"), el("span", {}, it.ko)),
+            el("div", { class: "spk-hint-row" }, el("span", { class: "spk-hint-tag" }, "Hint"), el("span", {}, koText)),
             sitMain && it.use_ko ? el("div", { class: "sit-use" }, el("b", {}, "이럴 때 써요"), el("span", {}, it.use_ko)) : null,
             (!ok || pct < 100) && said ? el("div", { class: "note", lang: LANG, style: "text-align:center" }, "내 말(인식): " + said) : !ok ? el("div", { class: "note", lang: LANG, style: "text-align:center" }, "내 말(인식): (무응답)") : null,
             el("div", { class: "spk-compare" }, sp, slow),
@@ -6950,7 +7087,7 @@ function stepCourseBlitz(body) {
     }),
     bottomNav);
   // 마무리에 앞 수업 문형이 섞여 있을 때: 한국어에 문형 뜻이 안 보이는 문장에는 「문형 뜻」을 붙임(155)
-  if (it.cold && it.sit_ko && B.mode === "main") {
+  if (sitOn && it.cold && B.mode === "main") {
     // 상황 문제(156): 한국어 문장 대신 상황과 말할 내용만 보여 줌. 문형 뜻은 붙이지 않음(문형을 고르는 것이 문제)
     const z = body.querySelector(".spkc-card .spkc-prompt-zone");
     const sub = z ? z.querySelector(".spkc-blind-sub") : null, koEl = z ? z.querySelector(".spkc-blind-ko") : null;
@@ -6973,7 +7110,7 @@ function stepCourseBlitz(body) {
   if (inChain && it.stepNo > 1) {
     body.querySelector(".spkc-card .spkc-prompt-zone")?.prepend(el("div", { class: "spkc-top-slot" },
       el("div", { class: "les-rungs" }, el("div", {}, "앞 문장: " + it.prev)),
-      it.change ? el("div", { class: "chain-change" }, el("span", {}, "바꿀 것"), el("b", {}, it.change)) : null));
+      it.change ? el("div", { class: "chain-change" }, el("span", {}, "바꿀 것"), el("b", {}, fixEnGenderKo(it.ja, it.change))) : null));
   }
 }
 
@@ -8052,7 +8189,7 @@ function stepQa(body) {
       mood: "ask",
       variant: "call",
       subJa: q.q_ja,
-      subKo: q.q_ko,
+      subKo: fixEnGenderKo(q.q_ja, q.q_ko),
       maskedSub: !showSub, // 먼저 귀로 듣게: 자막을 가리는 설정이면 질문 글과 뜻도 가려 둠(누르면 보임)
       onReplay: () => askAgain(false),
       onSwitchCoach: () => askAgain(false),
@@ -8094,7 +8231,7 @@ function stepQa(body) {
         enCueBox,
         el("div", { class: "qa-ask-hint" },
           el("span", { class: "spk-hint-tag" }, "답변 힌트"),
-          el("span", {}, q.hint_ko || "질문을 잘 듣고 대답해 보세요"))),
+          el("span", {}, fixEnGenderKo(q.model_ja, q.hint_ko, { hintIfMissing: true }) || "질문을 잘 듣고 대답해 보세요"))),
       el("div", { class: "row-btns step-bottom-bar qa-ask-bar" },
         el("button", { class: "secondary qa-sm-btn", onclick: () => askAgain(true) }, "🐢 느리게"),
         el("button", { class: "secondary qa-sm-btn", onclick: () => askAgain(false) }, "🔊 다시"),
@@ -8113,7 +8250,7 @@ function stepQa(body) {
     el("button", { type: "button", class: "qa-q-back", onclick: () => { stopSpeak(); if (rec) { try { rec.abort(); } catch {} } CR.qaPhase = "ask"; saveCR(); renderCourse(); } }, "‹ 질문"),
     el("button", { type: "button", class: "qa-q-txt", onclick: () => speak(q.q_ja, { slow: false }) },
       showSub ? el("b", { lang: LANG }, q.q_ja) : el("b", {}, "질문 다시 듣기"),
-      showSub && q.q_ko ? el("span", {}, q.q_ko) : null),
+      showSub && q.q_ko ? el("span", {}, fixEnGenderKo(q.q_ja, q.q_ko)) : null),
     el("button", { type: "button", class: "vl-sp", title: "질문 다시 듣기", onclick: () => speak(q.q_ja, { slow: false }) }, "🔊"));
 
 
@@ -8283,68 +8420,195 @@ function voiceFor(gender) {
 }
 const LS = { phase: "idle", item: null, plays: 0, answers: [], result: null, genre: "random", sub: "random", more: {}, custom: "", moreLoading: false, gen: 0, loading: false, length: getPref("listenLen", "short") };
 // 듣기는 진짜 음성 파일(MP3)로 튼다: 폰 화면이 꺼져도 계속 나옴. 못 받으면 브라우저 음성으로
-const LA = { id: null, url: null, marks: null, loading: null, failed: null, el: null, timer: null, stopAt: null, onLine: null };
+const LA = { id: null, sig: null, url: null, blob: null, clipUrl: null, baseTime: 0, marks: null, loading: null, failed: null, el: null, timer: null, stopAt: null, onLine: null };
 const audioEl = () => (LA.el ||= Object.assign(new Audio(), { preload: "auto" }));
 function b64Blob(b64) { const bin = atob(b64); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return new Blob([u], { type: "audio/mpeg" }); }
+// 기존 캐시 MP3(bStart/bEnd 없음)에도 MP3 프레임을 직접 훑어 줄별 정확한 바이트 경계를 채워 탐색 밀림을 막는다
+const MP3_BR = { 1: [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320], 2: [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160] };
+const MP3_SR = { 3: [44100, 48000, 32000], 2: [22050, 24000, 16000], 0: [11025, 12000, 8000] };
+function mp3HdrAt(u, i) {
+  if (i + 4 > u.length || u[i] !== 0xff || (u[i + 1] & 0xe0) !== 0xe0) return null;
+  const ver = (u[i + 1] >> 3) & 3, layer = (u[i + 1] >> 1) & 3;
+  const bri = (u[i + 2] >> 4) & 0xf, sri = (u[i + 2] >> 2) & 3, pad = (u[i + 2] >> 1) & 1;
+  if (ver === 1 || layer !== 1 || bri === 0 || bri === 15 || sri === 3) return null;
+  const kbps = MP3_BR[ver === 3 ? 1 : 2][bri], rate = MP3_SR[ver][sri];
+  const spf = ver === 3 ? 1152 : 576;
+  const len = Math.floor(((ver === 3 ? 144 : 72) * kbps * 1000) / rate) + pad;
+  if (len < 4) return null;
+  return { ver, mode: (u[i + 3] >> 6) & 3, rate, spf, len };
+}
+function mp3IsMeta(u, i, h) {
+  const side = h.ver === 3 ? (h.mode === 3 ? 17 : 32) : (h.mode === 3 ? 9 : 17);
+  const o = i + 4 + side;
+  const tag = (p) => p + 4 <= i + h.len ? String.fromCharCode(u[p], u[p + 1], u[p + 2], u[p + 3]) : "";
+  const t1 = tag(o);
+  return t1 === "Xing" || t1 === "Info" || tag(i + 36) === "VBRI";
+}
+function hasByteMarks(marks) {
+  return Array.isArray(marks) && marks.length > 0 && marks.every((m) => Number.isFinite(m?.bStart) && Number.isFinite(m?.bEnd) && m.bEnd > m.bStart);
+}
+async function ensureListenByteMarks(blob, marks) {
+  if (!Array.isArray(marks) || !marks.length || hasByteMarks(marks)) return marks;
+  try {
+    const u = new Uint8Array(await blob.arrayBuffer());
+    const frames = [];
+    let i = 0, t = 0;
+    while (i + 4 <= u.length) {
+      if (i + 10 <= u.length && u[i] === 0x49 && u[i + 1] === 0x44 && u[i + 2] === 0x33) {
+        const sz = ((u[i + 6] & 0x7f) << 21) | ((u[i + 7] & 0x7f) << 14) | ((u[i + 8] & 0x7f) << 7) | (u[i + 9] & 0x7f);
+        i = Math.min(u.length, i + 10 + sz + ((u[i + 5] & 0x10) ? 10 : 0));
+        continue;
+      }
+      const h = mp3HdrAt(u, i);
+      if (!h || i + h.len > u.length) { i++; continue; }
+      if (!frames.length && i + h.len + 4 <= u.length && !mp3HdrAt(u, i + h.len)) { i++; continue; }
+      const fSec = h.spf / h.rate;
+      frames.push({ bStart: i, bEnd: i + h.len, tMid: t + fSec / 2, meta: mp3IsMeta(u, i, h) });
+      t += fSec;
+      i += h.len;
+    }
+    if (!frames.length) return marks;
+    return marks.map((m) => {
+      let bStart = null, bEnd = null;
+      for (const f of frames) {
+        if (f.meta) continue;
+        if (f.tMid >= m.start - 0.002 && f.tMid <= m.end + 0.002) {
+          if (bStart == null) bStart = f.bStart;
+          bEnd = f.bEnd;
+        }
+      }
+      return bStart != null && bEnd > bStart ? { ...m, bStart, bEnd } : m;
+    });
+  } catch { return marks; }
+}
 async function loadListenAudio(item) {
-  if (LA.id === item.id && LA.url) return true;
-  if (LA.failed === item.id) return false;
-  if (LA.loading?.id === item.id) return LA.loading.p;
-  const key = `/talk-audio/${LANG}/${item.id}`;
+  const sig = listenVoiceSig();
+  const loadKey = `${item.id}|${sig}`;
+  if (LA.id === item.id && LA.sig === sig && LA.url) return true;
+  if (LA.failed === loadKey) return false;
+  if (LA.loading?.key === loadKey) return LA.loading.p;
+  const key = `/talk-audio/${LANG}/${sig}/${item.id}`;
+  const legacyKey = `/talk-audio/${LANG}/${item.id}`;
+  const isDefaultVoice = LANG === "en" ? sig === "us_f" : sig === "f";
   const p = (async () => {
     try {
-      let blob, marks;
+      let blob, marks, upgraded = false;
       const cache = "caches" in window ? await caches.open("talk-audio").catch(() => null) : null;
-      const hit = cache && (await cache.match(key));
-      if (hit) { blob = await hit.blob(); marks = JSON.parse(decodeURIComponent(hit.headers.get("x-marks") || "[]")); }
-      else {
-        const r = await api("/api/listen/audio", { method: "POST", body: JSON.stringify({ lines: item.lines.map((l) => ({ speaker: l.speaker, gender: l.gender, text: l.text })) }) });
-        blob = b64Blob(r.mp3); marks = r.marks; if (S.tts) S.tts.used = r.used;
-        cache?.put(key, new Response(blob, { headers: { "content-type": "audio/mpeg", "x-marks": encodeURIComponent(JSON.stringify(marks)) } })).catch(() => {});
+      const hit = cache && ((await cache.match(key)) || (isDefaultVoice && (await cache.match(legacyKey))));
+      if (hit) {
+        blob = await hit.blob();
+        marks = JSON.parse(decodeURIComponent(hit.headers.get("x-marks") || "[]"));
+        if (!hasByteMarks(marks)) { marks = await ensureListenByteMarks(blob, marks); upgraded = hasByteMarks(marks); }
+      } else {
+        const r = await api("/api/listen/audio", { method: "POST", body: JSON.stringify({
+          lines: item.lines.map((l) => ({ speaker: l.speaker, gender: l.gender, text: l.text })),
+          voice: ttsVoice(),
+          ...(LANG === "en" ? { accents: ttsAccents() } : {}),
+          seed: item.id,
+        }) });
+        blob = b64Blob(r.mp3); marks = await ensureListenByteMarks(blob, r.marks); if (S.tts) S.tts.used = r.used;
+        upgraded = true;
       }
+      if (upgraded) cache?.put(key, new Response(blob, { headers: { "content-type": "audio/mpeg", "x-marks": encodeURIComponent(JSON.stringify(marks)) } })).catch(() => {});
       if (LA.url) URL.revokeObjectURL(LA.url);
-      LA.id = item.id; LA.url = URL.createObjectURL(blob); LA.marks = marks;
+      if (LA.clipUrl) { URL.revokeObjectURL(LA.clipUrl); LA.clipUrl = null; }
+      LA.id = item.id; LA.sig = sig; LA.blob = blob; LA.url = URL.createObjectURL(blob); LA.marks = marks; LA.baseTime = 0;
       audioEl().src = LA.url;
       return true;
     } catch (e) {
-      LA.failed = item.id; console.warn(e);
+      LA.failed = loadKey; console.warn(e);
       if (!IS_REMOTE || /한도|credential|auth|token|실패|Could not load|401|403|500/i.test(String(e?.message || ""))) TTS_BROKEN = true;
       toast("음성 파일을 못 만들어서 브라우저 음성으로 들려줘요 (화면이 꺼지면 멈춰요)");
       return false;
     } finally { LA.loading = null; }
   })();
-  LA.loading = { id: item.id, p };
+  LA.loading = { key: loadKey, p };
   return p;
 }
 function listenRate() { const lv = M.LEVELS[pick.level - 1]; return Math.max(0.5, Math.min(2.5, lv.rate * speedMul() * envOf().rate)); }
 function audioLineAt(t) { const m = LA.marks || []; let k = -1; for (let i = 0; i < m.length; i++) if (t >= m[i].start - 0.05) k = i; return k; }
-function audioStop() { const a = LA.el; if (a) a.pause(); clearInterval(LA.timer); LA.timer = null; }
+function audioStop() { const a = LA.el; if (a) { a.pause(); a.onended = null; a.onloadedmetadata = null; } clearInterval(LA.timer); LA.timer = null; LA.stopAt = null; }
 // 대본 전체(item.lines) 중 from 줄부터. only 면 그 줄만
 function audioPlay(item, from, onLine, only) {
   const a = audioEl();
-  LS.gen++;
+  const playGen = ++LS.gen;
   stopSpeak();
   if (AP.playing) plPause();
   audioStop();
   noiseOn();
-  a.currentTime = LA.marks[from]?.start || 0;
-  a.playbackRate = listenRate();
-  a.defaultPlaybackRate = a.playbackRate;
-  LA.stopAt = only ? LA.marks[from].end + 0.05 : null;
+  const m = LA.marks?.[from];
+  const rate = listenRate();
+  const hasBytes = !!(LA.blob && m && Number.isFinite(m.bStart) && Number.isFinite(m.bEnd) && m.bEnd > m.bStart);
+  if (LA.clipUrl) { URL.revokeObjectURL(LA.clipUrl); LA.clipUrl = null; }
   LA.onLine = onLine;
-  let last = -2;
-  const tick = () => {
-    if (LA.stopAt != null && a.currentTime >= LA.stopAt) { audioStop(); noiseOff(); onLine?.(-1); return; }
-    const k = audioLineAt(a.currentTime);
-    if (k !== last) { last = k; onLine?.(k); }
+
+  const startPlayback = () => {
+    a.defaultPlaybackRate = rate;
+    a.playbackRate = rate;
+    a.play().then(() => { if (playGen === LS.gen) a.playbackRate = listenRate(); }).catch((e) => {
+      if (playGen !== LS.gen) return;
+      audioStop(); noiseOff(); onLine?.(-1);
+      toast("재생을 시작하지 못했어요. 한 번 더 눌러 주세요"); console.warn(e);
+    });
   };
-  a.onended = () => { clearInterval(LA.timer); noiseOff(); onLine?.(-1); };
-  a.play().catch((e) => { toast("재생을 시작하지 못했어요. 한 번 더 눌러 주세요"); console.warn(e); });
-  LA.timer = setInterval(tick, 200);
-  tick();
+
+  if (only && hasBytes) {
+    // 이 줄만 듣기: 해당 줄의 정확한 MP3 바이트만 잘라 0초부터 끝까지 재생 (seek 밀림·중간 끊김 원천 차단)
+    LA.clipUrl = URL.createObjectURL(LA.blob.slice(m.bStart, m.bEnd, "audio/mpeg"));
+    LA.baseTime = m.start;
+    LA.stopAt = null;
+    a.defaultPlaybackRate = rate;
+    a.src = LA.clipUrl;
+    a.onloadedmetadata = () => { if (playGen === LS.gen) a.playbackRate = listenRate(); };
+    a.onended = () => { if (playGen !== LS.gen) return; audioStop(); noiseOff(); onLine?.(-1); };
+    onLine?.(from);
+    startPlayback();
+  } else {
+    let last = -2;
+    const tick = () => {
+      if (playGen !== LS.gen) return;
+      const curT = LA.baseTime + a.currentTime;
+      if (LA.stopAt != null && curT >= LA.stopAt) { audioStop(); noiseOff(); onLine?.(-1); return; }
+      const k = audioLineAt(curT);
+      if (k !== last) { last = k; onLine?.(k); }
+    };
+    a.onended = () => { if (playGen !== LS.gen) return; audioStop(); noiseOff(); onLine?.(-1); };
+    if (!only && from > 0 && hasBytes) {
+      // 중간 줄부터 끝까지: 해당 줄 첫 바이트부터 잘라 0초부터 재생
+      LA.clipUrl = URL.createObjectURL(LA.blob.slice(m.bStart, undefined, "audio/mpeg"));
+      LA.baseTime = m.start;
+      LA.stopAt = null;
+      a.defaultPlaybackRate = rate;
+      a.src = LA.clipUrl;
+      a.onloadedmetadata = () => { if (playGen === LS.gen) a.playbackRate = listenRate(); };
+      startPlayback();
+    } else {
+      LA.baseTime = 0;
+      const startAt = m?.start || 0;
+      LA.stopAt = only && m ? m.end + 0.05 : null;
+      a.defaultPlaybackRate = rate;
+      if (a.src !== LA.url) {
+        a.src = LA.url;
+        a.onloadedmetadata = () => {
+          if (playGen !== LS.gen) return;
+          if (startAt > 0) a.currentTime = startAt;
+          a.playbackRate = listenRate();
+        };
+      } else {
+        a.currentTime = startAt;
+      }
+      startPlayback();
+    }
+    LA.timer = setInterval(tick, 100);
+    tick();
+  }
   if ("mediaSession" in navigator) {
     navigator.mediaSession.metadata = new MediaMetadata({ title: item.title_ko || "듣기", artist: LANG === "en" ? "영어 듣기" : "일본어 듣기", album: item.genreName || "" });
-    const jump = (d) => { const k = Math.max(0, Math.min(LA.marks.length - 1, audioLineAt(a.currentTime) + d)); a.currentTime = LA.marks[k].start; };
+    const jump = (d) => {
+      const cur = only ? from : audioLineAt(LA.baseTime + a.currentTime);
+      const k = Math.max(0, Math.min((LA.marks?.length || 1) - 1, cur + d));
+      audioPlay(item, k, onLine, false);
+    };
     for (const [act, fn] of [["play", () => a.play()], ["pause", () => a.pause()], ["previoustrack", () => jump(-1)], ["nexttrack", () => jump(1)],
       ["seekbackward", () => (a.currentTime = Math.max(0, a.currentTime - 5))], ["seekforward", () => (a.currentTime = a.currentTime + 5)]])
       try { navigator.mediaSession.setActionHandler(act, fn); } catch {}
@@ -8353,13 +8617,18 @@ function audioPlay(item, from, onLine, only) {
 // 듣기 화면의 재생: Google 음성 파일(기본)이 있으면 그걸로, 없으면 받아 오고, 못 받거나 브라우저 설정이면 브라우저 음성
 async function playItem(item, from, onLine, only, btn) {
   if (!useGoogleTts()) return playLines(only ? [item.lines[from]] : item.lines, only ? 0 : from, only ? null : onLine);
-  if (LA.id === item.id && LA.url) return audioPlay(item, from, onLine, only);
-  if (LA.failed !== item.id) {
+  const sig = listenVoiceSig();
+  const loadKey = `${item.id}|${sig}`;
+  if (LA.id === item.id && LA.sig === sig && LA.url) return audioPlay(item, from, onLine, only);
+  const reqGen = ++LS.gen;
+  if (LA.failed !== loadKey) {
     const t = btn?.textContent; if (btn) { btn.disabled = true; btn.textContent = "음성 준비 중…"; }
     const ok = await loadListenAudio(item);
     if (btn) { btn.disabled = false; btn.textContent = t; }
+    if (reqGen !== LS.gen) return;
     if (ok) return audioPlay(item, from, onLine, only);
   }
+  if (reqGen !== LS.gen) return;
   playLines(only ? [item.lines[from]] : item.lines, only ? 0 : from, only ? null : onLine);
 }
 
@@ -8368,9 +8637,11 @@ async function playMultiLines(lines, cacheId, onLine, btn) {
   if (!lines?.length) return;
   if (!useGoogleTts()) return playLines(lines, 0, onLine);
   const item = { id: cacheId, lines, title_ko: "대화 듣기", genreName: "" };
-  if (LA.id === item.id && LA.url) return audioPlay(item, 0, onLine, false);
+  const sig = listenVoiceSig();
+  const loadKey = `${item.id}|${sig}`;
+  if (LA.id === item.id && LA.sig === sig && LA.url) return audioPlay(item, 0, onLine, false);
   const reqGen = ++LS.gen;
-  if (LA.failed !== item.id) {
+  if (LA.failed !== loadKey) {
     const t = btn?.textContent;
     if (btn) { btn.disabled = true; btn.textContent = "음성 준비 중…"; }
     const ok = await loadListenAudio(item);
@@ -9524,7 +9795,7 @@ let RV_POOL_ASKED = false; // 낱말 은행 미리 채우기를 이번에 이미
 // 이제 「오늘 복습」은 배운 문형 문장부터 냄(/api/review/pats). 예전 서버면 0 이라 낱말만 나옴
 let RV_PATS = 0;
 const rvPatItem = (p) => ({ id: p.id, w: p.w, ja: p.w, r: p.r || "", m: p.m || "", kind: "sentence", pat: true, patForm: p.pat || "", patKo: p.pat_ko || "", d: p.d,
-  sit_ko: p.sit_ko || "", say_ko: p.say_ko || "", use_ko: p.use_ko || "", seen: 1, box: 3, right: 0, wrong: 0, mode: "blind", type: "speak", useEx: false, isLongSent: false });
+  sit_ko: LANG === "ja" ? (p.sit_ko || "") : "", say_ko: LANG === "ja" ? (p.say_ko || "") : "", use_ko: LANG === "ja" ? (p.use_ko || "") : "", seen: 1, box: 3, right: 0, wrong: 0, mode: "blind", type: "speak", useEx: false, isLongSent: false });
 const RVUI = { tab: "today", open: "" };
 function rvSet(r) { RV = { ...(RV || {}), ...r }; RV_AT = Date.now(); }
 async function rvLoad(force = false) {
@@ -9834,7 +10105,7 @@ function reviewRun(root) {
   const wRd = jaRd(x.r), tRd = x.useEx ? "" : wRd;
   const wordOk = (t) => x.useEx && mode === "blind" && !x.stage && judgeSpeech(x.w, t, wRd, 78).ok; // 문장을 통째로 가린 복습 카드에서만 그 말만 말해도 통과. 빈칸 카드와 새 낱말 배우기는 문장 전체(126)
   const NEW_STAGE = { read: "① 새 낱말 · 보면서 읽기", cloze: x.useEx ? "② 낱말 빈칸 채워 말하기" : "② 뜻만 보고 말하기", cloze2: "빈칸 한 번 더", blind: x.useEx ? "③ 문장 가리고 말하기" : "③ 뜻만 보고 말하기", final: "④ 마지막 확인" };
-  const stage = VS.retry ? "보고 다시 말하기" : x.pat ? (x.sit_ko ? "배운 문형 · 상황 보고 말하기" : "배운 문형 · 한국어만 보고 말하기") : x.stage ? (x.again ? "🔁 다시 · " : x.stage === "cloze2" ? "🔁 " : "") + NEW_STAGE[x.stage] : { open: x.seen ? "보고 말하기" : "새로 들어온 말 · 보고 말하기", cloze: x.isLongSent ? "핵심 빈칸 채워 말하기" : "빈칸 채워 말하기", blind: "한국어만 보고 말하기" }[mode];
+  const stage = VS.retry ? "보고 다시 말하기" : x.pat ? (LANG === "ja" && x.sit_ko ? "배운 문형 · 상황 보고 말하기" : "배운 문형 · 한국어만 보고 말하기") : x.stage ? (x.again ? "🔁 다시 · " : x.stage === "cloze2" ? "🔁 " : "") + NEW_STAGE[x.stage] : { open: x.seen ? "보고 말하기" : "새로 들어온 말 · 보고 말하기", cloze: x.isLongSent ? "핵심 빈칸 채워 말하기" : "빈칸 채워 말하기", blind: "한국어만 보고 말하기" }[mode];
   // 카드 위 한 줄(말·뜻)은 자리를 늘 잡아 둠 → 있는 카드와 없는 카드, 마이크 화면과 결과 화면에서 카드가 같은 자리
   const chip = el("div", { class: "rv-chip-slot" }, x.useEx && x.m
     ? el("div", { class: "vb-word-chip" }, mode === "open"
@@ -9869,8 +10140,8 @@ function reviewRun(root) {
       clearTimeout(VS._late);
       const jf = judgeSpeech(target, said, tRd, 72);
       const jw = wordOk(said);
-      // 상황 문제(배운 문형): 모범 문장과 달라도 문형을 맞게 골랐으면 통과(156과 같은 잣대)
-      const patPass = !!x.pat && !!x.sit_ko && mode === "blind" && !jf.ok && sitPatOk(x, said);
+      // 상황 문제(일본어 배운 문형): 모범 문장과 달라도 문형을 맞게 골랐으면 통과(156과 같은 잣대)
+      const patPass = LANG === "ja" && !!x.pat && !!x.sit_ko && mode === "blind" && !jf.ok && sitPatOk(x, said);
       const ok = jf.ok || jw || patPass;
       // 새 낱말 배우기의 연습 단계는 기록하지 않음. 마지막 확인의 첫 답만 기록. 틀린 카드는 두 장 뒤에 다시
       rvRecord(x, ok);
@@ -9881,7 +10152,7 @@ function reviewRun(root) {
   });
   if (x.pat && mode === "blind") {
     const sub = micCard.querySelector(".spkc-blind-sub"), koEl = micCard.querySelector(".spkc-blind-ko");
-    if (x.sit_ko && sub && koEl) {
+    if (LANG === "ja" && x.sit_ko && sub && koEl) {
       // 상황과 말할 내용만 보여 줌. 문형 뜻은 붙이지 않음(문형을 고르는 것이 문제)
       sub.textContent = "⚡ 이 상황에서 뭐라고 말할까요?";
       koEl.textContent = x.sit_ko;
@@ -9962,7 +10233,7 @@ function rvResult(root, head, x, r) {
     ? el("div", { class: "vb-word-chip" }, el("span", { class: "vbw-tag" }, "오늘의 말"), el("b", {}, x.w), el("span", { class: "vbw-m" }, x.m))
     : null);
   // 긴 일본어 문장을 통째로 말해서 틀리면 🎤(다시 말하기)가 토막 연습으로(150). 이 카드는 두 장 뒤에 다시 나오고, 그때는 다시 통째로 먼저
-  const koLine = x.useEx ? (x.exKo || "") : (x.m || "");
+  const koLine = fixEnGenderKo(r.target, x.useEx ? (x.exKo || "") : (x.m || ""), { hintIfMissing: true });
   const parts = !r.ok && r.said ? splitJaChunks(r.target, rRd) : null;
   const runChunks = () => {
     clearVocabAutoTimer(); stopSpeak(); stopMyAudio();
@@ -9998,8 +10269,9 @@ function rvResult(root, head, x, r) {
       if (pill) { pill.className = "spk-pill ok"; pill.textContent = text; }
     }
   };
-  // 상황 문제를 모범 답과 다르게 말했으면 그 말도 그 상황에서 통하는지 봄(문형 이름만으로 틀렸다고 하지 않음). 그 밖의 긴 문장은 비슷한 표현 판정
-  const altEl = x.pat && x.sit_ko && !r.ok && r.said
+  // 상황 문제(일본어)를 모범 답과 다르게 말했으면 그 말도 그 상황에서 통하는지 봄(문형 이름만으로 틀렸다고 하지 않음). 그 밖의 긴 문장은 비슷한 표현 판정
+  const useSit = LANG === "ja" && !!x.pat && !!x.sit_ko;
+  const altEl = useSit && !r.ok && r.said
     ? sitAltBox(x, r.said, () => altPass("✓ 통하는 말이에요"))
     : !r.ok && r.said && isLongSent
       ? altCard(r.target, r.said, koLine, (v) => { if (v === "ok_alt") altPass("✓ 통하는 다른 표현이에요"); }, true)
@@ -10008,11 +10280,11 @@ function rvResult(root, head, x, r) {
     ok: r.ok, label, target: r.target, keepBadge: true,
     main: r.ok || !r.said ? sent : pronDiff(r.target, r.said, rRd).node,
     notes: x.pat
-      ? el("div", {}, x.m ? el("div", { class: "spkc-res-ko" }, x.m) : null,
+      ? el("div", {}, koLine ? el("div", { class: "spkc-res-ko" }, koLine) : null,
           r.patPass ? el("div", { class: "note good", style: "text-align:center;margin-top:6px" }, "문형을 맞게 골랐어요. 나머지는 모범 문장과 견줘 보세요.") : null,
-          mix ? el("div", { class: "pat-mix" }, (x.sit_ko ? "모범 답과 다른 문형이에요. " : "") + mix.replace("문형이 달라요. ", "")) : null,
-          x.sit_ko && x.use_ko ? el("div", { class: "sit-use" }, el("b", {}, "이럴 때 써요"), el("span", {}, x.use_ko)) : null)
-      : x.useEx ? (x.exKo ? el("div", { class: "spkc-res-ko" }, x.exKo) : null) : (x.m ? el("div", { class: "spkc-res-ko" }, x.m) : null),
+          mix ? el("div", { class: "pat-mix" }, (useSit ? "모범 답과 다른 문형이에요. " : "") + mix.replace("문형이 달라요. ", "")) : null,
+          useSit && x.use_ko ? el("div", { class: "sit-use" }, el("b", {}, "이럴 때 써요"), el("span", {}, x.use_ko)) : null)
+      : koLine ? el("div", { class: "spkc-res-ko" }, koLine) : null,
     heard: r.ok ? "" : r.said ? "내 말: " + r.said + (parts ? " · 🎤를 누르면 나눠서 연습해요" : "") : "듣고 나서 🎤를 눌러 따라 말해 보세요",
     onNext: () => r.go(r.idx + 1),
     onRetry: parts ? runChunks : () => { clearVocabAutoTimer(); stopSpeak(); VS.retry = true; renderWeak(); },
@@ -10025,7 +10297,7 @@ function rvResult(root, head, x, r) {
       el("button", { type: "button", onclick: () => r.go(r.idx + 1) }, last ? "끝내기 ›" : "다음 ›")),
   });
   card.classList.add("spkc-fixed");
-  if (x.pat && x.sit_ko && altEl) card.classList.add("rv-sit-res"); // 낮은 화면에서 풀이가 모범 문장 자리를 밀어내지 않게(app.css)
+  if (useSit && altEl) card.classList.add("rv-sit-res"); // 낮은 화면에서 풀이가 모범 문장 자리를 밀어내지 않게(app.css)
   put(root, head, chip, card);
 }
 
