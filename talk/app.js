@@ -23,6 +23,10 @@ function svgEl(markup) {
 const put = (root, ...kids) => root.replaceChildren(...kids.flat(Infinity).filter((k) => k != null && k !== false));
 
 // 언어: 일본어(ja) / 영어(en). 기록은 서버에서 언어별로 따로 쌓인다.
+const APP_VER = (() => {
+  const m = /[?&]v=([^&]+)/.exec(document.currentScript?.src || "");
+  return m ? `v${m[1]}` : "v170";
+})();
 let LANG = localStorage.getItem("lang") === "en" ? "en" : "ja";
 const SPEECH = LANG === "en" ? "en-US" : "ja-JP";
 const LNAME = LANG === "en" ? "영어" : "일본어";
@@ -1133,6 +1137,8 @@ function renderTop() {
   const brandText = [...$(".brand").childNodes].find((n) => n.nodeType === 3);
   if (brandText) brandText.textContent = `${LNAME} 회화반`;
   $(".logo").textContent = LANG === "en" ? "A" : "話";
+  if (!$("#appVer")) $(".brand").append(el("span", { id: "appVer", class: "app-ver", title: `현재 앱 버전 ${APP_VER}` }, APP_VER));
+  else $("#appVer").textContent = APP_VER;
   if (!$("#langSw")) $(".top-right").prepend(el("button", { id: "langSw", class: "lang-sw", title: "언어 바꾸기", onclick: () => setLang(LANG === "en" ? "ja" : "en") }, el("b", { class: LANG === "ja" ? "on" : "" }, "日"), el("b", { class: LANG === "en" ? "on" : "" }, "EN")));
   if (!$("#settingsBtn")) $(".top-right").append(el("button", { id: "settingsBtn", class: "icon-btn", title: "설정", "aria-label": "설정", onclick: () => openSettingsModal() }, svgEl(`<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1Z"/></svg>`)));
   const weakTab = document.querySelector('#tabs [data-view="weak"] span');
@@ -1321,7 +1327,7 @@ function openSettingsModal() {
     el("div", { class: "h" }, `하루 목표 점수 (현재 ${S.profile.dailyGoal}점)`),
     el("div", { class: "chips" }, [100, 200, 300, 500, 800].map((v) => el("button", { class: "chip" + (S.profile.dailyGoal === v ? " on" : ""), onclick: () => setDailyGoal(v) }, `${v}점`))),
     el("div", { class: "goal-row" }, goalIn, goalSave),
-    el("div", { class: "voice-row", style: "margin-top:14px" }, `모델 ${S.model} · 오늘 $${S.cost.today.toFixed(3)} · 이번 달 $${S.cost.month.toFixed(2)}` + (S.tts ? ` · Google 음성 ${Math.round(S.tts.used / 1000)}천 / ${S.tts.cap / 10000}만 자` : "")),
+    el("div", { class: "voice-row", style: "margin-top:14px" }, `버전 ${APP_VER} · 모델 ${S.model} · 오늘 $${S.cost.today.toFixed(3)} · 이번 달 $${S.cost.month.toFixed(2)}` + (S.tts ? ` · Google 음성 ${Math.round(S.tts.used / 1000)}천 / ${S.tts.cap / 10000}만 자` : "")),
     el("button", { class: "primary", style: "margin-top:14px", onclick: closeModal }, "완료")
   );
   $("#modal").hidden = false;
