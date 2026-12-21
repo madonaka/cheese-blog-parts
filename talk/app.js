@@ -9998,7 +9998,16 @@ let RV_POOL_ASKED = false; // 낱말 은행 미리 채우기를 이번에 이미
 let RV_PATS = 0;
 const rvPatItem = (p) => ({ id: p.id, w: p.w, ja: p.w, r: p.r || "", m: p.m || "", kind: "sentence", pat: true, patForm: p.pat || "", patKo: p.pat_ko || "", d: p.d, patOk: p.patOk || 0, lastGrade: p.lastGrade || "",
   sit_ko: "", say_ko: "", use_ko: "", seen: 1, box: 3, right: 0, wrong: 0, mode: "blind", type: "speak", useEx: false, isLongSent: false });
-const RVUI = { tab: "today", open: "" };
+const RVUI = { tab: "today", open: "", scope: "word" };
+function rvIsSent(x) {
+  if (!x) return false;
+  if (typeof x.isSent === "boolean") return x.isSent;
+  if (x.pat || x.kind === "sentence") return true;
+  const t = String(x.w || "").trim();
+  if (!t) return false;
+  if (LANG === "en") return t.split(/\s+/).length >= 5 && /[.!?]$/.test(t);
+  return /[。！？!?]$/.test(t) || normJaStr(t).length >= 13;
+}
 // 에빙하우스 망각곡선 간격 (서버 vocab.js / course.js 와 동일)
 const RV_GAPS = [1, 3, 7, 14, 30, 60, 120, 240];
 const RV_HARD_GAPS = [1, 1, 2, 3, 5, 10, 20, 40, 80];
@@ -10205,26 +10214,39 @@ function rvUnrepeat(x) {
   x._rep = null;
 }
 // kind: "" 오늘 복습 · "new" 새 낱말 배우기 · "bank" 이미 추가한 새 낱말만 복습 · "hard" 틀렸던 말만 · "saved" 별표한 말만
-async function startReview(more = 0, silent = false, kind = "", n = 0) {
-  VS = { phase: "loading", msg: kind === "new" ? "새 낱말을 준비하는 중" : kind === "bank" ? "추가한 새 낱말을 불러오는 중" : "복습을 준비하는 중" }; renderWeak();
+// scope: "" 전체(단어 먼저·문장 뒤) · "word" 단어·표현만 · "sent" 문장·배운 문형만
+async function startReview(more = 0, silent = false, kind = "", n = 0, scope = "") {
+  const sc = scope === "word" || scope === "sent" ? scope : "";
+  VS = { phase: "loading", msg: kind === "new" ? "새 낱말을 준비하는 중" : kind === "bank" ? "추가한 새 낱말을 불러오는 중" : sc === "word" ? "단어 복습을 준비하는 중" : sc === "sent" ? "문장·문형 복습을 준비하는 중" : "복습을 준비하는 중" }; renderWeak();
   try {
     const [r, pp] = await Promise.all([
-      api("/api/review/today", { method: "POST", body: JSON.stringify({ more, kind, n }) }),
-      !kind && !silent ? api("/api/review/pats", { method: "POST", body: "{}" }).catch(() => null) : null, // 말하는 판에만. 조용히 판은 아래 문형 문제로
+      api("/api/review/today", { method: "POST", body: JSON.stringify({ more, kind, n, scope: sc }) }),
+      !kind && !silent && sc !== "word" ? api("/api/review/pats", { method: "POST", body: "{}" }).catch(() => null) : null, // 문장·문형 복습에만
     ]);
     if (VS.phase !== "loading") return; // 기다리다 뒤로 나감
     rvSet(r);
     const pats = (pp?.pats || []).map(rvPatItem);
-    // 조용히 복습: 끝낸 회차의 문형(문법) 문제도 뒤에 몇 개 붙임(최근 회차 것부터 4개까지)
+    // 조용히 복습: 문장·문형 모드(또는 전체)에서만 끝낸 회차의 문형(문법) 문제 붙임(단어 복습에 섞지 않음)
     let gram = [];
-    if (silent && !kind) {
+    if (silent && !kind && sc !== "word") {
       const g = await api("/api/review/grammar", { method: "POST", body: "{}" }).catch(() => null);
       if (VS.phase !== "loading") return;
       gram = (g?.items || []).slice(0, 12);
       gram = shuffleItems(gram).slice(0, 4).map((x) => ({ ...x, gram: true, type: "gram", w: x.choices[x.answer], m: x.formula }));
     }
-    if (!r.queue.length && !gram.length && !pats.length) { VS = { phase: "hub" }; toast(kind === "new" ? "새로 배울 낱말이 없어요." : kind === "bank" ? "아직 추가해 둔 새 낱말이 없어요." : kind ? "해당하는 말이 없어요." : "오늘 복습할 것이 없어요!"); return renderWeak(); }
-    VS = { phase: "rv", queue: kind === "new" ? rvPlanNew(r.queue, silent) : [...pats, ...rvPlan(r.queue), ...gram], i: 0, out: {}, sent: {}, passed: 0, n: 0, retry: false, silent, kind };
+    const rawQ = sc === "word" ? (r.queue || []).filter((x) => !rvIsSent(x))
+      : sc === "sent" ? (r.queue || []).filter((x) => rvIsSent(x))
+      : [...(r.queue || []).filter((x) => !rvIsSent(x)), ...(r.queue || []).filter((x) => rvIsSent(x))];
+    if (!rawQ.length && !gram.length && !pats.length) {
+      VS = { phase: "hub" };
+      toast(kind === "new" ? "새로 배울 낱말이 없어요." : kind === "bank" ? "아직 추가해 둔 새 낱말이 없어요." : sc === "word" ? "오늘 복습할 단어가 없어요!" : sc === "sent" ? "오늘 복습할 문장·문형이 없어요!" : kind ? "해당하는 말이 없어요." : "오늘 복습할 것이 없어요!");
+      return renderWeak();
+    }
+    const planned = kind === "new" ? rvPlanNew(rawQ, silent)
+      : sc === "word" ? rvPlan(rawQ)
+      : sc === "sent" ? [...pats, ...rvPlan(rawQ), ...gram]
+      : [...rvPlan(rawQ.filter((x) => !rvIsSent(x))), ...pats, ...rvPlan(rawQ.filter((x) => rvIsSent(x))), ...gram];
+    VS = { phase: "rv", queue: planned, i: 0, out: {}, sent: {}, passed: 0, n: 0, retry: false, silent, kind, scope: sc };
   } catch (e) { toast(e.message); VS = { phase: "hub" }; }
   renderWeak();
 }
@@ -10246,27 +10268,46 @@ function renderReviewBox(root) {
 
   const t = RV.today, c = RV.counts, items = RV.items || [];
   const byId = new Map(items.map((x) => [x.id, x]));
-  const nPat = RV_PATS, nAll = t.count + nPat;
+  const nPat = RV_PATS;
+  const qItems = (RV.queueIds || []).map((id) => byId.get(id)).filter(Boolean);
+  const dueWords = typeof t.words === "number" ? t.words : qItems.filter((x) => !rvIsSent(x)).length;
+  const dueSentsOnly = typeof t.sents === "number" ? t.sents : qItems.filter((x) => rvIsSent(x)).length;
+  const dueSents = dueSentsOnly + nPat;
+  const nAll = dueWords + dueSents;
   const mins = Math.max(1, Math.round((nAll * 15) / 60));
+  const subParts = [];
+  if (dueWords) subParts.push(`단어 ${dueWords}개`);
+  if (dueSents) subParts.push(`문장·문형 ${dueSents}개`);
   const hero = el("div", { class: "card idcard vhub-hero" },
     el("div", { class: "id-top" },
       el("div", {}, el("div", { class: "id-sub" }, "오늘 복습"), el("div", { class: "id-rank" }, nAll ? `${nAll}개 · 약 ${mins}분` : "오늘 복습 끝!"),
-        nPat ? el("div", { class: "id-sub" }, `배운 문형 ${nPat}문장 먼저${t.count ? ` · 낱말 ${t.count}개` : ""}`) : null),
+        subParts.length ? el("div", { class: "id-sub" }, `${subParts.join(" · ")} (따로 복습)`) : null),
       el("div", { class: "id-streak" }, el("div", { class: "id-sub" }, "오늘 한 것"), el("b", {}, `${t.done}`))),
     el("div", { class: "id-foot", style: "margin-top:8px" },
       el("span", {}, `기다리는 말 ${c.waiting} · 헷갈리는 말 ${c.confusing} · 외운 말 ${c.mastered}`),
       el("span", {}, `한 판에 ${RV.cap}개씩`)));
-  const startB = nAll
-    ? el("button", { class: "primary rv-start", onclick: () => startReview(0) }, "오늘 복습 시작 ▶")
-    : c.waiting ? el("button", { class: "secondary rv-start", onclick: () => startReview(10) }, "10개 더 하기") : null;
-  // 말할 수도 들을 수도 없는 곳에서: 같은 복습을 눌러서만 하는 판 + 버스·이동 중 눈으로만 보고 넘기는 플래시카드
-  const silentB = el("button", { type: "button", class: "rv-silent-btn", onclick: () => startReview(t.count ? 0 : c.waiting ? 10 : 0, true) }, "🔇 조용히 복습 (눌러서만 · 배운 문형 문제 포함)");
+  // 단어 복습과 문장·문형 복습을 명확히 분리(섞이지 않게)
+  const startB = dueWords && dueSents
+    ? el("div", { class: "rv-start-row" },
+        el("button", { type: "button", class: "primary rv-start", onclick: () => startReview(0, false, "", 0, "word") }, `📖 단어 복습 ${dueWords}개 ▶`),
+        el("button", { type: "button", class: "secondary rv-start-sub", onclick: () => startReview(0, false, "", 0, "sent") }, `💬 문장·문형 ${dueSents}개 ▶`))
+    : dueWords
+      ? el("button", { type: "button", class: "primary rv-start", onclick: () => startReview(0, false, "", 0, "word") }, `📖 오늘 단어 복습 ${dueWords}개 ▶`)
+      : dueSents
+        ? el("button", { type: "button", class: "primary rv-start", onclick: () => startReview(0, false, "", 0, "sent") }, `💬 문장·문형 복습 ${dueSents}개 ▶`)
+        : c.waiting ? el("button", { type: "button", class: "secondary rv-start", onclick: () => startReview(10, false, "", 0, "word") }, "📖 단어 10개 더 복습") : null;
+  // 말할 수도 들을 수도 없는 곳에서: 단어 조용히 / 문장·문형 조용히 분리 + 버스·이동 중 눈으로만 보고 넘기는 단어 플래시카드
+  const silentB = el("div", { class: "row-btns", style: "margin-top:8px" },
+    el("button", { type: "button", class: "rv-silent-btn", style: "flex:1;margin-top:0", onclick: () => startReview(dueWords ? 0 : c.waiting ? 10 : 0, true, "", 0, "word") }, "🔇 단어 조용히 복습"),
+    el("button", { type: "button", class: "rv-silent-btn", style: "flex:1;margin-top:0", onclick: () => startReview(dueSentsOnly ? 0 : 0, true, "", 0, "sent") }, "🔇 문장·문형 조용히"));
+  const wordCountAll = items.filter((x) => !rvIsSent(x)).length;
+  const sentCountAll = items.filter((x) => rvIsSent(x)).length;
   const flashB = items.length
-    ? el("button", { type: "button", class: "rv-flash-btn", onclick: () => startFlashcards() },
+    ? el("button", { type: "button", class: "rv-flash-btn", onclick: () => startFlashcards("", wordCountAll ? "word" : "sent") },
         el("span", { class: "rv-flash-ico" }, "🃏"),
         el("div", { class: "rv-flash-txt" },
-          el("b", {}, "플래시카드 보고 넘기기"),
-          el("span", {}, "버스·이동 중 문제 없이 눈으로 슥슥 복습")))
+          el("b", {}, "단어 플래시카드 보고 넘기기"),
+          el("span", {}, "버스·이동 중 단어만 눈으로 슥슥 (모름·애매 누르면 바로 뜻 표시)")))
     : null;
   const triageB = RV.needTriage
     ? el("button", { class: "challenge rv-triage", onclick: () => { VS = { phase: "triage", pick: {} }; renderWeak(); } },
@@ -10274,13 +10315,27 @@ function renderReviewBox(root) {
         el("div", {}, el("b", {}, `쌓인 ${c.unseen}개에서 아는 말 빼기`), el("span", {}, "한 번만 하면 돼요. 아는 말은 복습에 안 나와요")))
     : null;
 
+  if (RVUI.scope === "word" && !wordCountAll && sentCountAll) RVUI.scope = "sent";
+  else if (RVUI.scope === "sent" && !sentCountAll && wordCountAll) RVUI.scope = "word";
+  const scopeFn = (x) => RVUI.scope === "word" ? !rvIsSent(x) : RVUI.scope === "sent" ? rvIsSent(x) : true;
+  const scopedItems = items.filter(scopeFn);
+  const scopedQueueIds = RVUI.scope === "word" && RV.queueWordIds ? RV.queueWordIds
+    : RVUI.scope === "sent" && RV.queueSentIds ? RV.queueSentIds
+    : (RV.queueIds || []);
   const groups = {
-    today: (RV.queueIds || []).map((id) => byId.get(id)).filter(Boolean),
-    hard: items.filter((x) => !x.known && x.seen > 0 && ((x.wrong > 0 && x.box <= 1) || (x.lastGrade === "hard" && x.box <= 2))),
-    all: items.filter((x) => !x.known && x.box < 4).reverse(),
-    done: items.filter((x) => x.known || x.box >= 4).reverse(),
+    today: scopedQueueIds.map((id) => byId.get(id)).filter((x) => x && scopeFn(x)),
+    hard: scopedItems.filter((x) => !x.known && x.seen > 0 && ((x.wrong > 0 && x.box <= 1) || (x.lastGrade === "hard" && x.box <= 2))),
+    all: scopedItems.filter((x) => !x.known && x.box < 4).reverse(),
+    done: scopedItems.filter((x) => x.known || x.box >= 4).reverse(),
   };
   if (!groups[RVUI.tab]) RVUI.tab = "today";
+  const scopeRow = wordCountAll && sentCountAll
+    ? el("div", { class: "rv-scope-bar" }, [
+        ["word", `📖 단어만 ${wordCountAll}`],
+        ["sent", `💬 문장만 ${sentCountAll}`],
+        ["all", `전체 ${items.length}`],
+      ].map(([k, label]) => el("button", { type: "button", class: RVUI.scope === k ? "on" : "", onclick: () => { RVUI.scope = k; RVUI.open = ""; renderWeak(); } }, label)))
+    : null;
   const seg = el("div", { class: "rv-seg" }, [["today", "오늘 할 것"], ["hard", "헷갈리는 말"], ["all", "전체"], ["done", "외운 말"]].map(([k, name]) =>
     el("button", { type: "button", class: RVUI.tab === k ? "on" : "", onclick: () => { RVUI.tab = k; RVUI.open = ""; renderWeak(); } }, `${name} ${groups[k].length}`)));
   const list = groups[RVUI.tab];
@@ -10339,7 +10394,7 @@ function renderReviewBox(root) {
     moreB,
     !RV.needTriage && c.unseen >= 5 ? el("button", { type: "button", class: "spkc-foot-link", onclick: () => { VS = { phase: "triage", pick: {} }; renderWeak(); } }, "아는 말 한꺼번에 빼기") : null,
     RV.weakCount ? el("button", { type: "button", class: "spkc-foot-link", onclick: () => { VS = { phase: "weaklist" }; renderWeak(); } }, `틀린 문장 노트 ${RV.weakCount}`) : null);
-  put(root, hero, startB, flashB, newB, bankB, planRow, lvRow, pickRow, silentB, triageB, seg, rows, foot);
+  put(root, hero, startB, flashB, newB, bankB, planRow, lvRow, pickRow, silentB, triageB, scopeRow, seg, rows, foot);
 }
 
 function rvRow(x) {
@@ -10519,6 +10574,7 @@ function rvResult(root, head, x, r) {
     ? el("button", { type: "button", class: "spkc-foot-link", onclick: () => { rvUnrepeat(x); if (!practice) rvSetGrade(x, "good", r.idx); passFx({ vol: 0.1 }); r.go(r.idx + 1); } }, "맞게 말했는데 잘못 들었어요")
     : null;
   const canRate = firstOk && !practice && rvRecords(x);
+  const gaveUpRate = !r.ok && !r.said && !practice && rvRecords(x);
   const autoMs = r.ok ? (canRate ? (rvAutoNextOn() ? (r.patPass ? 4500 : 3200) : 0) : 2200) : 0;
   const rateBar = canRate
     ? rvGradeBar(x, {
@@ -10531,7 +10587,21 @@ function rvResult(root, head, x, r) {
           r.go(r.idx + 1);
         },
       })
-    : null;
+    : gaveUpRate
+      ? rvGradeBar(x, {
+          current: VS.out[x.id]?.grade || "again",
+          autoMs: 0,
+          labels: [
+            { g: "again", ico: "🎲", title: "모름·다시", sub: rvDayLabel(rvNextDays(x, "again")) },
+            { g: "hard", ico: "🤔", title: "애매해요", sub: rvDayLabel(rvNextDays(x, "hard")) },
+          ],
+          onPick: (g) => {
+            rvSetGrade(x, g, r.idx);
+            toast(rvGradeToast(x, g));
+            r.go(r.idx + 1);
+          },
+        })
+      : null;
   const mix = x.pat && !r.ok && r.said ? patMixNote(r.target, r.said, x.patKo ? { pattern: x.patForm, pattern_ko: x.patKo } : null, true) : "";
   const label = r.patPass ? "✓ 문형이 맞아요" : mix ? "문형이 달라요" : r.ok ? (practice ? (x.stage === "read" ? "✓ 좋아요" : "✓ 통과") : firstOk ? (r.wordOnly || !x.useEx ? "✓ 통과" : "✓ 문장까지 통과!") : "좋아요! 내일 한 번 더 나와요") : r.said ? (x.stage && x.stage !== "read" ? "다시 확인 · 두 장 뒤에 또 나와요" : "다시 확인") : "정답";
   if (r.ok) {
@@ -10789,37 +10859,52 @@ function rvSilentCard(root, head, x, idx, go) {
   const rateSlot = el("div", { class: "rv-rate-slot", hidden: true });
   let rateBar = null;
   const nextB = el("button", { type: "button", class: "primary", disabled: true, onclick: () => go(idx + 1) }, idx + 1 >= VS.queue.length ? "끝내기 ▶" : "다음 ▶");
+  const giveUpB = el("button", { type: "button", class: "spkc-foot-link rv-giveup-btn" }, "🤔 잘 모르겠어요 · 뜻 바로 보기");
+  const finishChoice = (ok, clickedBtn = null) => {
+    if (picked) return;
+    picked = true;
+    wrong = !ok;
+    giveUpB.hidden = true;
+    rvRecord(x, ok);
+    if (!ok) rvRepeat(x, idx);
+    grid.querySelectorAll("button").forEach((bb) => { bb.disabled = true; if (bb.textContent === answer) bb.classList.add("ok"); });
+    if (!ok && clickedBtn) clickedBtn.classList.add("bad");
+    reveal.hidden = false;
+    nextB.disabled = false;
+    if (ok && rvRecords(x)) {
+      const autoMs = rvAutoNextOn() ? 3200 : 0;
+      rateBar = rvGradeBar(x, {
+        current: "good",
+        autoMs,
+        onPick: (g) => { clearVocabAutoTimer(); rvSetGrade(x, g, idx); if (g !== "good") toast(rvGradeToast(x, g)); go(idx + 1); },
+      });
+      put(rateSlot, rateBar);
+      rateSlot.hidden = false;
+      rvRevealFit(card, grid);
+      if (autoMs > 0) VS_AUTO_TIMER = setTimeout(() => { VS_AUTO_TIMER = null; if (VS.phase === "rv" && VS.i === idx) go(idx + 1); }, autoMs);
+    } else if (!ok && rvRecords(x)) {
+      rateBar = rvGradeBar(x, {
+        current: "again",
+        autoMs: 0,
+        labels: [
+          { g: "again", ico: "🎲", title: "모름·내일", sub: rvDayLabel(rvNextDays(x, "again")) },
+          { g: "hard", ico: "🤔", title: "애매해요", sub: rvDayLabel(rvNextDays(x, "hard")) },
+        ],
+        onPick: (g) => { rvSetGrade(x, g, idx); toast(rvGradeToast(x, g)); go(idx + 1); },
+      });
+      put(rateSlot, rateBar);
+      rateSlot.hidden = false;
+      rvRevealFit(card, grid);
+    } else {
+      rvRevealFit(card, grid);
+      // 연습 단계는 1초 뒤 스스로 다음. 틀리면 정답을 읽고 카드 아무 데나 누르면 다음
+      if (ok) VS_AUTO_TIMER = setTimeout(() => { VS_AUTO_TIMER = null; if (VS.phase === "rv" && VS.i === idx) go(idx + 1); }, 1000);
+    }
+  };
+  giveUpB.onclick = (ev) => { ev.stopPropagation(); finishChoice(false, null); };
   const grid = el("div", { class: "rv-choices" }, x._sil.map((c) => {
     const b = el("button", { type: "button", class: "choice", lang: toKo ? "ko" : LANG }, c);
-    b.onclick = (ev) => {
-      ev.stopPropagation();
-      if (picked) return;
-      picked = true;
-      const ok = c === answer;
-      wrong = !ok;
-      rvRecord(x, ok);
-      if (!ok) rvRepeat(x, idx);
-      grid.querySelectorAll("button").forEach((bb) => { bb.disabled = true; if (bb.textContent === answer) bb.classList.add("ok"); });
-      if (!ok) b.classList.add("bad");
-      reveal.hidden = false;
-      nextB.disabled = false;
-      if (ok && rvRecords(x)) {
-        const autoMs = rvAutoNextOn() ? 3200 : 0;
-        rateBar = rvGradeBar(x, {
-          current: "good",
-          autoMs,
-          onPick: (g) => { clearVocabAutoTimer(); rvSetGrade(x, g, idx); if (g !== "good") toast(rvGradeToast(x, g)); go(idx + 1); },
-        });
-        put(rateSlot, rateBar);
-        rateSlot.hidden = false;
-        rvRevealFit(card, grid);
-        if (autoMs > 0) VS_AUTO_TIMER = setTimeout(() => { VS_AUTO_TIMER = null; if (VS.phase === "rv" && VS.i === idx) go(idx + 1); }, autoMs);
-      } else {
-        rvRevealFit(card, grid);
-        // 연습 단계는 1초 뒤 스스로 다음. 틀리면 정답을 읽고 카드 아무 데나 누르면 다음
-        if (ok) VS_AUTO_TIMER = setTimeout(() => { VS_AUTO_TIMER = null; if (VS.phase === "rv" && VS.i === idx) go(idx + 1); }, 1000);
-      }
-    };
+    b.onclick = (ev) => { ev.stopPropagation(); finishChoice(c === answer, b); };
     return b;
   }));
   const card =
@@ -10830,7 +10915,7 @@ function rvSilentCard(root, head, x, idx, go) {
           toKo ? el("div", { class: "rv-sil-q", lang: LANG }, x.w)
             : hasBlank ? [el("div", { class: "rv-sil-q", lang: LANG }, blanked), el("div", { class: "note" }, x.exKo || x.m)]
             : el("div", { class: "rv-sil-q" }, x.m)),
-        grid, el("div", { class: "les-why-slot" }, reveal, rateSlot)),
+        grid, giveUpB, el("div", { class: "les-why-slot" }, reveal, rateSlot)),
       nextB);
   put(root, head, card);
   fitCardToScreen(card);
@@ -10841,50 +10926,66 @@ function rvListenCard(root, head, x, idx, go) {
     const others = shuffleItems([...new Set((RV?.items || []).map((y) => y.m).filter((m) => m && m !== x.m))]).slice(0, 3);
     x._choices = shuffleItems([x.m, ...others]);
   }
-  let picked = false;
+  let picked = false, wrong = false;
   const sp = el("button", { type: "button", class: "rv-listen-btn" }, "🔊 다시 듣기"); sp.onclick = (ev) => { ev.stopPropagation(); speak(x.w, { btn: sp }); };
   const reveal = el("div", { class: "rv-ans", hidden: true }, el("b", {}, x.w), el("span", {}, x.m), x.ex ? el("div", { class: "note" }, x.ex) : null);
   const rateSlot = el("div", { class: "rv-rate-slot", hidden: true });
   let rateBar = null;
   // 「다음」 단추와 정답 자리는 처음부터 잡아 둠(고른 뒤에 카드가 늘어나지 않게)
   const nextB = el("button", { type: "button", class: "primary", disabled: true, onclick: () => go(idx + 1) }, idx + 1 >= VS.queue.length ? "끝내기 ▶" : "다음 ▶");
+  const giveUpB = el("button", { type: "button", class: "spkc-foot-link rv-giveup-btn" }, "🤔 잘 모르겠어요 · 뜻 바로 보기");
+  const finishListen = (ok, clickedBtn = null) => {
+    if (picked) return;
+    picked = true;
+    wrong = !ok;
+    giveUpB.hidden = true;
+    rvRecord(x, ok);
+    grid.querySelectorAll("button").forEach((bb) => { bb.disabled = true; if (bb.textContent === x.m) bb.classList.add("ok"); });
+    if (!ok && clickedBtn) clickedBtn.classList.add("bad");
+    reveal.hidden = false;
+    nextB.disabled = false;
+    if (ok) {
+      passFx();
+      if (rvRecords(x)) {
+        const autoMs = rvAutoNextOn() ? 3200 : 0;
+        rateBar = rvGradeBar(x, {
+          current: "good",
+          autoMs,
+          onPick: (g) => { clearVocabAutoTimer(); rvSetGrade(x, g, idx); if (g !== "good") toast(rvGradeToast(x, g)); go(idx + 1); },
+        });
+        put(rateSlot, rateBar);
+        rateSlot.hidden = false;
+        if (autoMs > 0) VS_AUTO_TIMER = setTimeout(() => { VS_AUTO_TIMER = null; if (VS.phase === "rv" && VS.i === idx) go(idx + 1); }, autoMs);
+      } else {
+        VS_AUTO_TIMER = setTimeout(() => { VS_AUTO_TIMER = null; if (VS.phase === "rv" && VS.i === idx) go(idx + 1); }, 1100);
+      }
+    } else {
+      speak(x.w);
+      if (rvRecords(x)) {
+        rateBar = rvGradeBar(x, {
+          current: "again",
+          autoMs: 0,
+          labels: [
+            { g: "again", ico: "🎲", title: "모름·내일", sub: rvDayLabel(rvNextDays(x, "again")) },
+            { g: "hard", ico: "🤔", title: "애매해요", sub: rvDayLabel(rvNextDays(x, "hard")) },
+          ],
+          onPick: (g) => { rvSetGrade(x, g, idx); toast(rvGradeToast(x, g)); go(idx + 1); },
+        });
+        put(rateSlot, rateBar);
+        rateSlot.hidden = false;
+      }
+    }
+  };
+  giveUpB.onclick = (ev) => { ev.stopPropagation(); finishListen(false, null); };
   const grid = el("div", { class: "rv-choices" }, x._choices.map((m) => {
     const b = el("button", { type: "button", class: "choice" }, m);
-    b.onclick = (ev) => {
-      ev.stopPropagation();
-      if (picked) return;
-      picked = true;
-      const ok = m === x.m;
-      rvRecord(x, ok);
-      grid.querySelectorAll("button").forEach((bb) => { bb.disabled = true; if (bb.textContent === x.m) bb.classList.add("ok"); });
-      if (!ok) b.classList.add("bad");
-      reveal.hidden = false;
-      nextB.disabled = false;
-      if (ok) {
-        passFx();
-        if (rvRecords(x)) {
-          const autoMs = rvAutoNextOn() ? 3200 : 0;
-          rateBar = rvGradeBar(x, {
-            current: "good",
-            autoMs,
-            onPick: (g) => { clearVocabAutoTimer(); rvSetGrade(x, g, idx); if (g !== "good") toast(rvGradeToast(x, g)); go(idx + 1); },
-          });
-          put(rateSlot, rateBar);
-          rateSlot.hidden = false;
-          if (autoMs > 0) VS_AUTO_TIMER = setTimeout(() => { VS_AUTO_TIMER = null; if (VS.phase === "rv" && VS.i === idx) go(idx + 1); }, autoMs);
-        } else {
-          VS_AUTO_TIMER = setTimeout(() => { VS_AUTO_TIMER = null; if (VS.phase === "rv" && VS.i === idx) go(idx + 1); }, 1100);
-        }
-      } else {
-        speak(x.w);
-      }
-    };
+    b.onclick = (ev) => { ev.stopPropagation(); finishListen(m === x.m, b); };
     return b;
   }));
-  const card = el("div", { class: "card spk-card rv-listen rv-quiz", onclick: () => { if (picked) { clearVocabAutoTimer(); rateBar?.stopAuto?.(); } } },
+  const card = el("div", { class: "card spk-card rv-listen rv-quiz", onclick: () => { if (wrong) go(idx + 1); else if (picked) { clearVocabAutoTimer(); rateBar?.stopAuto?.(); } } },
     el("div", { class: "les-quiz-scroll" },
       el("div", { class: "les-quiz-top" }, el("span", { class: "spkc-badge st-cloze" }, "듣고 뜻 고르기"), el("div", { class: "rv-listen-ico" }, "🎧"), sp),
-      grid, el("div", { class: "les-why-slot" }, reveal, rateSlot)),
+      grid, giveUpB, el("div", { class: "les-why-slot" }, reveal, rateSlot)),
     nextB);
   put(root, head, el("div", { class: "rv-chip-slot" }), card);
   setTimeout(() => { if (VS.phase === "rv" && VS.i === idx && !picked) speak(x.w, { btn: sp }); }, 250);
@@ -10947,35 +11048,47 @@ function reviewDone(root) {
     el("button", { class: "primary", style: "margin-top:10px", onclick: () => { VS = { phase: "hub" }; renderWeak(); } }, "복습함으로"),
     q.length ? el("button", { type: "button", class: "secondary", style: "width:100%;margin-top:8px", onclick: () => { VS.phase = "rv"; VS.i = q.length - 1; VS.retry = false; VS.peek = true; renderWeak(); } }, "‹ 마지막 단어 다시 보기") : null,
     VS.kind === "bank" ? el("button", { class: "secondary", style: "width:100%;margin-top:8px", onclick: () => startReview(0, VS.silent, "bank") }, "🔁 추가한 새 낱말 한 번 더 복습")
-      : (RV?.counts?.dueLeft || 0) > 0 ? el("button", { class: "secondary", style: "width:100%;margin-top:8px", onclick: () => startReview(0) }, `이어서 복습하기 · ${RV.counts.dueLeft}개 남음`)
-      : (RV?.counts?.waiting || 0) > 0 ? el("button", { class: "secondary", style: "width:100%;margin-top:8px", onclick: () => startReview(10) }, "10개 더 하기") : null);
+      : (RV?.counts?.dueLeft || 0) > 0 ? el("button", { class: "secondary", style: "width:100%;margin-top:8px", onclick: () => startReview(0, VS.silent, "", 0, VS.scope || "") }, `이어서 복습하기 · ${RV.counts.dueLeft}개 남음`)
+      : (RV?.counts?.waiting || 0) > 0 ? el("button", { class: "secondary", style: "width:100%;margin-top:8px", onclick: () => startReview(10, VS.silent, "", 0, VS.scope || "") }, "10개 더 하기") : null);
 }
 
-// 버스·이동 중 한 손 플래시카드 모드 (문제 풀기 부담 없이 보고 넘기기 · 스와이프 · 자동 넘기기 · 원할 때만 에빙하우스 간격 반영)
-function fcDecks() {
-  const items = RV?.items || [];
+// 버스·이동 중 한 손 플래시카드 모드 (단어·문장 완전 분리 · 모름/애매 누르면 즉시 뜻 공개 후 다음으로 이동)
+function fcDecks(scope = "word") {
+  const allItems = RV?.items || [];
+  const sc = scope === "sent" ? "sent" : "word";
+  const match = (x) => sc === "sent" ? rvIsSent(x) : !rvIsSent(x);
+  const items = allItems.filter(match);
   const byId = new Map(items.map((x) => [x.id, x]));
+  const qIds = sc === "word" && RV?.queueWordIds ? RV.queueWordIds : sc === "sent" && RV?.queueSentIds ? RV.queueSentIds : (RV?.queueIds || []);
   return {
-    today: (RV?.queueIds || []).map((id) => byId.get(id)).filter(Boolean),
+    today: qIds.map((id) => byId.get(id)).filter(Boolean),
     hard: items.filter((x) => !x.known && x.seen > 0 && ((x.wrong > 0 && x.box <= 1) || (x.lastGrade === "hard" && x.box <= 2))),
     saved: items.filter((x) => !x.known && x.src === "saved").reverse(),
     all: items.filter((x) => !x.known && x.box < 4).reverse(),
     done: items.filter((x) => x.known || x.box >= 4).reverse(),
   };
 }
-function startFlashcards(filter = "") {
-  const decks = fcDecks();
+function startFlashcards(filter = "", scope = "word") {
+  let sc = scope === "sent" ? "sent" : "word";
+  let decks = fcDecks(sc);
   const order = filter ? [filter, "today", "hard", "all", "done"] : ["today", "hard", "all", "done"];
-  const picked = order.find((k) => (decks[k] || []).length > 0);
+  let picked = order.find((k) => (decks[k] || []).length > 0);
+  if (!picked) {
+    sc = sc === "word" ? "sent" : "word";
+    decks = fcDecks(sc);
+    picked = order.find((k) => (decks[k] || []).length > 0);
+  }
   if (!picked) { toast("아직 볼 단어가 없어요. 코스를 진행하거나 새 낱말을 추가해 보세요."); return; }
   clearVocabAutoTimer();
   clearFlashTimer();
   VS = {
     phase: "flash",
+    scope: sc,
     filter: picked,
     list: decks[picked].slice(),
     i: 0,
     flipped: false,
+    revealJustGraded: false,
     mode: getPref("fcMode", "flip"), // "flip" 뒤집기 | "open" 한눈에 보기
     side: getPref("fcSide", "w"),    // "w" 외국어 앞면 | "m" 뜻 앞면
     ruby: getPref("fcRuby", "1") !== "0",
@@ -10995,13 +11108,16 @@ function fcStep(delta, fromAuto = false) {
   if (next >= n) {
     VS.i = 0;
     VS.flipped = false;
+    VS.revealJustGraded = false;
     toast("한 바퀴 완료 · 처음부터 다시 봐요");
   } else if (next < 0) {
     VS.i = n - 1;
     VS.flipped = false;
+    VS.revealJustGraded = false;
   } else {
     VS.i = next;
     VS.flipped = false;
+    VS.revealJustGraded = false;
   }
   renderWeak();
 }
@@ -11012,11 +11128,16 @@ function renderFlashcards(root) {
   const idx = Math.max(0, Math.min(VS.i || 0, list.length - 1));
   VS.i = idx;
   const x = list[idx];
-  const decks = fcDecks();
+  const sc = VS.scope === "sent" ? "sent" : "word";
+  const decks = fcDecks(sc);
+  const allItems = RV?.items || [];
+  const wordTotal = allItems.filter((y) => !rvIsSent(y)).length;
+  const sentTotal = allItems.filter((y) => rvIsSent(y)).length;
   const isOpen = VS.mode === "open";
   const showBack = isOpen || !!VS.flipped;
   const isJa = LANG === "ja";
   const curG = VS.graded?.[x.id] || "";
+  const justRevealed = !!VS.revealJustGraded && showBack;
 
   const leaveFc = () => {
     clearFlashTimer();
@@ -11033,7 +11154,7 @@ function renderFlashcards(root) {
       type: "button",
       class: "rv-prev",
       title: "카드 순서 섞기",
-      onclick: () => { clearFlashTimer(); VS.list = shuffleItems(VS.list); VS.i = 0; VS.flipped = false; toast("카드 순서를 섞었어요"); renderWeak(); },
+      onclick: () => { clearFlashTimer(); VS.list = shuffleItems(VS.list); VS.i = 0; VS.flipped = false; VS.revealJustGraded = false; toast("카드 순서를 섞었어요"); renderWeak(); },
     }, "🔀"),
     el("button", {
       type: "button",
@@ -11045,6 +11166,21 @@ function renderFlashcards(root) {
         renderWeak();
       },
     }, VS.auto ? "⏸ 정지" : "▶ 자동"));
+
+  // 단어 vs 문장 1탭 분리 스위치 (둘 다 있을 때만 노출, 절대 뒤섞이지 않음)
+  const scopeSwitch = wordTotal && sentTotal
+    ? el("div", { class: "fc-scope-bar" }, [
+        ["word", `📖 단어 ${wordTotal}`],
+        ["sent", `💬 문장 ${sentTotal}`],
+      ].map(([k, label]) => el("button", {
+        type: "button",
+        class: "fc-scope-btn" + (sc === k ? " on" : ""),
+        onclick: () => {
+          if (sc === k) return;
+          startFlashcards(VS.filter, k);
+        },
+      }, label)))
+    : null;
 
   const deckBar = el("div", { class: "fc-decks" }, [
     ["today", "오늘 할 것"],
@@ -11061,7 +11197,7 @@ function renderFlashcards(root) {
       onclick: () => {
         if (!cnt || VS.filter === k) return;
         clearFlashTimer();
-        VS.filter = k; VS.list = decks[k].slice(); VS.i = 0; VS.flipped = false; VS.auto = false;
+        VS.filter = k; VS.list = decks[k].slice(); VS.i = 0; VS.flipped = false; VS.revealJustGraded = false; VS.auto = false;
         renderWeak();
       },
     }, `${label} ${cnt}`);
@@ -11077,6 +11213,7 @@ function renderFlashcards(root) {
     class: "fc-mode-btn" + (modeKey === k ? " on" : ""),
     onclick: () => {
       clearFlashTimer();
+      VS.revealJustGraded = false;
       if (k === "open") { VS.mode = "open"; setPref("fcMode", "open"); }
       else { VS.mode = "flip"; VS.side = k; VS.flipped = false; setPref("fcMode", "flip"); setPref("fcSide", k); }
       renderWeak();
@@ -11104,15 +11241,22 @@ function renderFlashcards(root) {
         x.exKo ? el("div", { class: "fc-ex-ko" }, x.exKo) : null)
     : null;
 
-  const wordNode = el("div", { class: "fc-word", lang: LANG }, x.w);
+  const wordNode = el("div", { class: "fc-word" + (sc === "sent" ? " is-sent" : ""), lang: LANG }, x.w);
   const readNode = x.r && x.r !== x.w && (!isJa || VS.ruby || showBack)
     ? el("div", { class: "fc-read", lang: isJa ? "ja" : "ko" }, isJa ? jaPitchNode(x.w, x.r) : x.r)
     : null;
   const meanNode = el("div", { class: "fc-mean" }, x.m || "(뜻 없음)");
+  const revealBanner = justRevealed
+    ? el("div", { class: "fc-reveal-banner is-" + curG },
+        curG === "again"
+          ? "🎲 모름 · 내일(1일 차) 다시 나와요 — 뜻 확인 후 탭하면 다음"
+          : `🤔 애매함 · ${rvDayLabel(rvNextDays(x, "hard"))} 다시 나와요 — 뜻 확인 후 탭하면 다음`)
+    : null;
 
   let bodyNodes = [];
   if (showBack) {
     bodyNodes = [
+      revealBanner,
       wordNode,
       readNode,
       el("div", { class: "fc-div" }),
@@ -11121,13 +11265,13 @@ function renderFlashcards(root) {
     ];
   } else if (VS.side === "m") {
     bodyNodes = [
-      el("div", { class: "fc-side-tag" }, "뜻을 보고 떠올려 보세요"),
+      el("div", { class: "fc-side-tag" }, sc === "sent" ? "뜻을 보고 문장을 떠올려 보세요" : "뜻을 보고 단어를 떠올려 보세요"),
       el("div", { class: "fc-mean fc-mean-front" }, x.m || "(뜻 없음)"),
       x.exKo ? el("div", { class: "fc-front-hint" }, x.exKo) : null,
     ];
   } else {
     bodyNodes = [
-      el("div", { class: "fc-side-tag" }, "단어를 보고 뜻을 떠올려 보세요"),
+      el("div", { class: "fc-side-tag" }, sc === "sent" ? "문장을 보고 뜻을 떠올려 보세요" : "단어를 보고 뜻을 떠올려 보세요"),
       wordNode,
       isJa && x.r && x.r !== x.w && VS.ruby ? el("div", { class: "fc-read", lang: "ja" }, jaPitchNode(x.w, x.r)) : null,
     ];
@@ -11135,12 +11279,14 @@ function renderFlashcards(root) {
 
   let swiping = false;
   const card = el("div", {
-    class: "card fc-card" + (showBack ? " is-back" : " is-front") + (isOpen ? " is-open" : ""),
+    class: "card fc-card" + (showBack ? " is-back" : " is-front") + (isOpen ? " is-open" : "") + (justRevealed ? " is-revealed" : ""),
     onclick: (ev) => {
       if (swiping) { swiping = false; return; }
       if (ev.target.closest("button")) return;
       clearFlashTimer();
       if (VS.auto) { VS.auto = false; }
+      // 모름·애매함을 눌러 방금 뜻을 확인한 카드면 아무 데나 탭해서 바로 다음 카드로 이동!
+      if (justRevealed) { fcStep(1); return; }
       if (isOpen) {
         const rect = card.getBoundingClientRect();
         const relX = (ev.clientX - rect.left) / Math.max(1, rect.width);
@@ -11156,7 +11302,7 @@ function renderFlashcards(root) {
       curG ? el("span", { class: "fc-graded-tag is-" + curG }, curG === "again" ? "내일 다시" : curG === "hard" ? `애매 · ${rvDayLabel(rvNextDays(x, "hard"))}` : `확실 · ${rvDayLabel(rvNextDays(x, "good"))}`) : null,
       el("div", { class: "fc-card-tools" }, rubyBtn, spW, star)),
     el("div", { class: "fc-body" }, bodyNodes),
-    el("div", { class: "fc-tip" }, isOpen ? "왼쪽 탭 이전 · 오른쪽 탭/밀기 다음" : showBack ? "탭해서 앞면 · 좌우로 밀어 넘기기" : "탭해서 뜻 보기 · 좌우로 밀어 넘기기"));
+    el("div", { class: "fc-tip" }, justRevealed ? "뜻을 확인했으면 카드를 탭하거나 「다음 ›」을 누르세요" : isOpen ? "왼쪽 탭 이전 · 오른쪽 탭/밀기 다음" : showBack ? "탭해서 앞면 · 좌우로 밀어 넘기기" : "탭해서 뜻 보기 · 아래 「모름·애매」를 눌러도 뜻이 바로 나와요"));
 
   // 한 손 좌우 스와이프 제스처
   let sx = 0, sy = 0, dx = 0, locked = "";
@@ -11197,11 +11343,11 @@ function renderFlashcards(root) {
     el("button", { type: "button", class: "secondary fc-nav-btn", onclick: () => fcStep(-1) }, "‹ 이전"),
     isOpen
       ? el("button", { type: "button", class: "secondary fc-nav-mid", onclick: () => speak(x.w) }, "🔊 듣기")
-      : el("button", { type: "button", class: "secondary fc-nav-mid", onclick: () => { clearFlashTimer(); VS.auto = false; VS.flipped = !VS.flipped; renderWeak(); } }, VS.flipped ? "앞면 보기" : "뜻 보기"),
-    el("button", { type: "button", class: "primary fc-nav-btn", onclick: () => fcStep(1) }, idx + 1 >= list.length ? "처음으로 ↺" : "다음 ›"));
+      : el("button", { type: "button", class: "secondary fc-nav-mid", onclick: () => { clearFlashTimer(); VS.auto = false; VS.revealJustGraded = false; VS.flipped = !VS.flipped; renderWeak(); } }, VS.flipped ? "앞면 보기" : "뜻 보기"),
+    el("button", { type: "button", class: "primary fc-nav-btn" + (justRevealed ? " pulse" : ""), onclick: () => fcStep(1) }, idx + 1 >= list.length ? "처음으로 ↺" : "다음 ›"));
 
   const rateBox = el("div", { class: "fc-rate" },
-    el("div", { class: "fc-rate-cap" }, "그냥 넘기면 기록 유지 · 누르면 복습 간격에 바로 반영"),
+    el("div", { class: "fc-rate-cap" }, !showBack ? "모름·애매를 누르면 뜻이 먼저 나오고, 한 번 더 누르면 다음으로 넘어가요" : "그냥 넘기면 기록 유지 · 누르면 복습 간격에 바로 반영"),
     rvGradeBar(x, {
       current: curG,
       autoMs: 0,
@@ -11220,12 +11366,19 @@ function renderFlashcards(root) {
         RV_CHAIN = RV_CHAIN.then(() => api("/api/review/answer", { method: "POST", body })).then((r) => {
           if (r?.xp != null) { S.xp = r.xp; S.todayXp = r.todayXp; renderTop(); }
         }).catch(() => {});
+        // 앞면(아직 뜻을 안 본 상태)에서 모름·애매해요를 누르면 즉시 뜻을 펼쳐 보여주고, 뜻을 본 뒤 탭/다음으로 이동!
+        if (!showBack && g !== "good") {
+          VS.flipped = true;
+          VS.revealJustGraded = true;
+          renderWeak();
+          return;
+        }
         toast(rvGradeToast(x, g));
         fcStep(1);
       },
     }));
 
-  put(root, head, deckBar, modeBar, card, nav, rateBox);
+  put(root, head, scopeSwitch, deckBar, modeBar, card, nav, rateBox);
 
   if (VS.auto) {
     if (!isOpen && !VS.flipped) {
