@@ -3386,6 +3386,7 @@ function fixDrill(r) {
           target: it.model,
           main: ok || !said ? sent : pronDiff(it.model, said, it.reading).node,
           notes: el("div", { class: "spkc-res-ko" }, it.prompt),
+          said, reading: it.reading, native: { alive: () => D.i === k && !D.retry && !$("#modal").hidden },
           heard: ok ? "" : said ? "내 말: " + said : "듣고 나서 🎤를 눌러 따라 말해 보세요",
           onNext: () => { D.i = k + 1; step(); },
           onRetry: () => { D.retry = true; step(); },
@@ -4751,11 +4752,12 @@ function speakDrillCard({ target, reading = "", ko = "", stageLabel = "", maskMo
     const blindNote = el("div", { class: "spkc-blind-note" }, "힌트가 필요하면 오른쪽 💡를 눌러 보세요");
     const blindSub = el("div", { class: "spkc-blind-sub" }, "⚡ 뜻만 보고 통으로 말해 보세요!");
     const blindKo = el("div", { class: "spkc-blind-ko" }, ko || "");
-    const blindStage = el("div", { class: "spkc-blind-box" }, blindSub, blindKo, ordLineEl(koOrder), blindNote);
+    const blindStage = el("div", { class: "spkc-blind-box" }, blindSub, blindKo, useCueEl(target), ordLineEl(koOrder), blindNote);
     const openStage = el("div", { class: "spkc-open-box" },
       sentHost,
       maskMode === "open" && reading && reading !== target ? el("div", { class: "spk-reading" }, LANG === "en" ? `👂 ${reading}` : jaPitchNode(target, reading)) : null,
       ko ? el("div", { class: "spk-hint-row", style: "margin-top:8px" }, el("span", { class: "spk-hint-tag" }, "Hint"), el("span", {}, ko)) : null,
+      useCueEl(target),
       ordLineEl(koOrder));
     if (isBlind) openStage.hidden = true;
     let blindHintStep = 0;
@@ -5138,7 +5140,13 @@ function fitPromptZone(card) {
 // 말한 뒤의 결과 카드. speakDrillCard(cleanStage) 와 뼈대가 같다(위: 문장 / 아래: 한 줄 + 단추 줄 + 작은 글 줄).
 // 마이크 화면과 결과 화면을 오갈 때 카드 크기와 단추 자리가 움직이지 않게 하려는 것(사용자 평: 「커졌다 작아졌다 해서 어지럽다」).
 // 가운데 큰 단추는 마이크가 있던 바로 그 자리: 맞으면 ▶(다음), 틀리면 🎤(다시 말하기). 🔊 🐢 도 같은 자리.
-function speakResultCard({ ok, label, target, main, notes = null, top = null, keepBadge = false, heard = "", onNext, onRetry, misLink = null, extra = null, onTouch = null, nav = null, nextTitle = "다음" }) {
+function speakResultCard({ ok, label, target, main, notes = null, top = null, keepBadge = false, heard = "", onNext, onRetry, misLink = null, extra = null, onTouch = null, nav = null, nextTitle = "다음", said = "", reading = "", native = null }) {
+  // said 를 주면: 비슷한 표현 풀이를 붙이고, 통과했어도 다르게 들린 낱말이 있으면 그 자리를 색으로 보여 줌(178)
+  const note = useNoteEl(target, said);
+  if (note) notes = el("div", {}, notes, note);
+  if (ok && passHold(target, said, reading)) { main = pronDiff(target, said, reading).node; heard = "내 말: " + said; }
+  // native(178): 맞혔을 때 원어민 소리를 한 번. { minMs, set, alive, next, hold }. next 가 없으면 소리만
+  if (ok && native) nativeThenNext(target, native);
   const sp = el("button", { type: "button", class: "spk-sub-btn", title: "원어민 듣기" }, "🔊");
   sp.onclick = () => { onTouch?.(); speak(target, { btn: sp }); };
   const slow = el("button", { type: "button", class: "spk-sub-btn", title: "천천히 듣기" }, "🐢");
@@ -5326,8 +5334,9 @@ function stepEnLesson(body) {
         why.hidden = false;
         nextB.disabled = false;
         why.scrollIntoView({ block: "nearest" });
-        speak(sc.listen ? q.choices[q.answer] : q.q.replace(/_{2,}/, q.choices[q.answer]));
-        if (ok) { passFx(); if (!(CR.lesOk ||= {})[i]) { CR.lesOk[i] = true; addScore(2); } CR_LES_TIMER = setTimeout(() => { if (onLesson()) go(i + 1); }, 1800); }
+        const full = sc.listen ? q.choices[q.answer] : q.q.replace(/_{2,}/, q.choices[q.answer]);
+        if (ok) { passFx(); if (!(CR.lesOk ||= {})[i]) { CR.lesOk[i] = true; addScore(2); } nativeThenNext(full, { minMs: 1800, alive: onLesson, next: () => go(i + 1) }); }
+        else speak(full);
       };
       return b;
     }));
@@ -5401,7 +5410,6 @@ function stepEnLesson(body) {
         addSpokenCount(1);
         if (!(CR.lesOk ||= {})[i]) { CR.lesOk[i] = true; addScore(2); }
         passFx();
-        CR_LES_TIMER = setTimeout(() => { if (onLesson()) go(i + 1); }, 1200);
       } else {
         speak(sc.en);
       }
@@ -5414,6 +5422,7 @@ function stepEnLesson(body) {
           main: ok || !said ? sent : pronDiff(sc.en, said, scRd).node,
           notes: sc.ko ? el("div", { class: "spkc-res-ko" }, fixEnGenderKo(sc.en, sc.ko, { hintIfMissing: true })) : null,
           heard: ok ? "" : said ? "내 말: " + said : "듣고 나서 🎤를 눌러 따라 말해 보세요",
+          said, reading: scRd, native: { alive: onLesson, next: () => go(i + 1), hold: passHold(sc.en, said, scRd) },
           onNext: () => go(i + 1),
           onRetry: () => { clearTimeout(CR_LES_TIMER); stopSpeak(); CR.lesRetry = true; renderCourse(); },
           misLink: !ok && said ? el("button", { type: "button", class: "spkc-foot-link", onclick: () => go(i + 1) }, "맞게 말했는데 잘못 들었어요") : null,
@@ -5655,12 +5664,13 @@ function stepEnPrepDrill(body) {
     passCheck: (t) => judgeSpeech(x.en, t, jaRd(x.rd), 72).ok,
     onDone: (said) => {
       const ok = judgeSpeech(x.en, said, jaRd(x.rd), 72).ok;
+      const phaseNow = P.phase;
       const firstTry = !CR.prepRetry;
       // 뜻 보고 말하기에서 처음에 막힌 말은 끝에 한 번 더 나옴
       if (recall && firstTry) { if (ok) { if (!P.again) P.first++; } else if (!P.miss.includes(k)) P.miss.push(k); saveCR(); }
       const sent = el("div");
       mountKaraoke(sent, x.en, { reading: jaRd(x.rd), maskMode: "open" }).revealAll(ok);
-      if (ok) { addSpokenCount(1); passFx(); CR_LES_TIMER = setTimeout(() => { if (onPrep(P.phase, i)) advance(); }, 1000); }
+      if (ok) { addSpokenCount(1); passFx(); }
       else speak(x.en);
       put(body, head, guide,
         speakResultCard({
@@ -5670,6 +5680,7 @@ function stepEnPrepDrill(body) {
           main: ok || !said ? sent : pronDiff(x.en, said, jaRd(x.rd)).node,
           notes: el("div", { class: "spkc-res-ko" }, x.rd ? `${x.ko} · ${x.rd}` : x.ko),
           heard: ok ? "" : said ? "내 말: " + said : "듣고 나서 🎤를 눌러 따라 말해 보세요",
+          said, reading: jaRd(x.rd), native: { alive: () => onPrep(phaseNow, i), next: advance, hold: passHold(x.en, said, jaRd(x.rd)) },
           onNext: advance,
           onRetry: () => { halt(); CR.prepRetry = true; saveCR(); renderCourse(); },
           misLink: !ok && said ? el("button", { type: "button", class: "spkc-foot-link", onclick: () => { if (recall && firstTry) { P.miss = P.miss.filter((m) => m !== k); if (!P.again) P.first++; } advance(); } }, "맞게 말했는데 잘못 들었어요") : null,
@@ -6102,7 +6113,6 @@ function stepPattern(body) {
         addSpokenCount(1);
         if (!CR.patDone[sc.k]) { CR.patDone[sc.k] = true; addScore(5); }
         passFx();
-        if (!last) CR_LES_TIMER = setTimeout(() => { if (onHere()) go(i + 1); }, 1200);
       } else {
         speak(cur.ja);
       }
@@ -6114,6 +6124,7 @@ function stepPattern(body) {
           main: ok || !said ? sent : pronDiff(cur.ja, said, "").node,
           notes: cur.ko ? el("div", { class: "spkc-res-ko" }, cur.ko) : null,
           heard: ok ? (last ? "여기까지예요. ▶를 누르면 집중 스피킹으로 넘어가요." : "") : said ? "내 말: " + said : "듣고 나서 🎤를 눌러 따라 말해 보세요",
+          said, native: { alive: onHere, next: last ? null : () => go(i + 1), hold: passHold(cur.ja, said) },
           onNext: () => go(i + 1),
           onRetry: () => { clearTimeout(CR_LES_TIMER); stopSpeak(); CR.patRetry = true; renderCourse(); },
           misLink: !ok && said ? el("button", { type: "button", class: "spkc-foot-link", onclick: () => go(i + 1) }, "맞게 말했는데 잘못 들었어요") : null,
@@ -6219,9 +6230,239 @@ function weekPlans(day = CR?.day || 0) {
   const from = day - ((day - 1) % co.perWeek);
   return co.plan.filter((p) => p && !p.test && p.pattern && p.n >= from && p.n < day);
 }
+// ---------- 비슷한 표현, 언제 쓰나(178) ----------
+// 사용자 지적(12/22): 「I'd like to 와 I want to 의 차이를 모르겠다. 어떤 때 쓰이는지를 알아야 정확하게 쓸 것 아니냐. 일본어도 마찬가지」
+// 뜻이 거의 같은 말끼리 묶어 두고 ① 말하기 전에는 힌트 아래에 쓰임새(cue)를 보여 주고 ② 묶음 안의 다른 말로 말하면 둘이 언제 쓰이는지(use) 견줘 줌.
+// 모델을 부르지 않는 고정 표. cue 는 문장만 보고 확실히 말할 수 있는 것에만 적음(예: Can you ~? 는 능력을 묻는 말일 수도 있어 비움)
+// re 는 영어면 소문자로 고른 문장, 일본어면 문장부호를 뺀 문장(useNorm)에서 찾음. not 에 걸리면 그 말이 아닌 것으로 봄
+const USE_GROUPS = {
+  en: [
+    { same: "~하고 싶어요", items: [
+      { f: "I'd like to ~", re: /\bi(?:'d| would) (?:really )?like to\b/, cue: "공손하게 · 식당, 호텔, 회사", use: "식당, 호텔, 회사처럼 예의를 차릴 때" },
+      { f: "I want to ~", re: /\bi (?:really )?(?:want to|wanna)\b/, cue: "편하게 · 친구, 가족", use: "친구나 가족에게 편하게, 하고 싶은 것을 바로 말할 때" }] },
+    { same: "~ 주세요 (원하는 것 말하기)", items: [
+      { f: "I'd like ~", re: /\bi(?:'d| would) like (?!to\b)/, cue: "공손하게 주문, 요청", use: "주문이나 요청을 공손하게 할 때" },
+      { f: "I want ~", re: /\bi want (?!to\b)/, cue: "편한 사이에서", use: "편한 사이에서. 가게 직원에게 쓰면 조르는 것처럼 들릴 수 있음" },
+      { f: "Can I get ~?", re: /\bcan i (?:get|have)\b/, cue: "카페, 식당에서 편하게 주문", use: "카페나 식당에서 가장 흔한 주문 말투" },
+      { f: "Could I get ~?", re: /\bcould i (?:get|have)\b/, cue: "한결 공손하게 주문", use: "Can I get 보다 한결 공손하게 주문할 때" }] },
+    { same: "~할래요? (권하기)", items: [
+      { f: "Would you like ~?", re: /\bwould you like\b/, cue: "공손하게 권하기 · 손님, 처음 보는 사람", use: "손님이나 처음 보는 사람에게 공손하게 권할 때" },
+      { f: "Do you want ~?", re: /\bdo you (?:want|wanna)\b/, cue: "편하게 권하기 · 친구, 가족", use: "친구나 가족에게 편하게 물을 때" }] },
+    { same: "~해도 될까요?", items: [
+      { f: "May I ~?", re: /\bmay i\b/, cue: "아주 격식 있게", use: "아주 격식 있는 자리에서, 또는 직원이 손님에게" },
+      { f: "Could I ~?", re: /\bcould i (?!get\b|have\b)/, cue: "공손하게 허락 구하기", use: "모르는 사람이나 윗사람에게 공손하게 물을 때" },
+      { f: "Can I ~?", re: /\bcan i (?!get\b|have\b)/, not: /\b(?:where|what|how|when|who|which) can i\b/, use: "일상에서 가볍게 물을 때" }] },
+    { same: "~해 줄래요? (부탁)", items: [
+      { f: "Could you ~?", re: /\bcould you\b/, cue: "공손한 부탁 · 모르는 사람, 직장", use: "모르는 사람이나 직장 사람에게 공손하게 부탁할 때" },
+      { f: "Would you ~?", re: /\bwould you (?!like\b)/, use: "Could you 처럼 공손하게, 해 줄 뜻이 있는지 물을 때" },
+      { f: "Can you ~?", re: /\bcan you\b/, use: "친구나 편한 동료에게 가볍게 부탁할 때" }] },
+    { same: "~해야 해요", items: [
+      { f: "have to ~", re: /\b(?:i|we|you|they) have to\b|\b(?:he|she|it) has to\b/, cue: "규칙이나 일정 때문에 꼭", use: "규칙, 일정, 남의 지시처럼 바깥 사정 때문에 해야 할 때" },
+      { f: "need to ~", re: /\b(?:i|we|you|they) need to\b|\b(?:he|she|it) needs to\b/, cue: "내가 보기에 필요해서", use: "내가 보기에 필요해서 해야 할 때" },
+      { f: "must ~", re: /\bmust (?!be\b|have\b)/, cue: "아주 강하게 · 규정, 안내문", use: "규정이나 안내문처럼 아주 강하게 말할 때. 대화에서는 have to 가 더 흔함" },
+      { f: "should ~", re: /\bshould\b/, not: /\bshouldn't\b|\bshould not\b|\bshould (?:i|we)\b/, cue: "조언 · 그러는 게 좋다", use: "의무가 아니라 그러는 게 좋다고 조언할 때" },
+      { f: "had better ~", re: /\b(?:had|'d) better\b/, cue: "경고 · 안 하면 곤란하다", use: "안 하면 곤란해진다고 경고할 때. 윗사람에게는 쓰지 않음" }] },
+    { same: "~할 거예요", items: [
+      { f: "I'm going to ~", re: /\b(?:i'm|i am|we're|we are) (?:going to|gonna)\b/, not: /\bgoing to (?:the|a|an|my|your|our|work|school|bed|church)\b/, notRaw: /going to [A-Z]/, cue: "이미 마음먹은 계획", use: "말하기 전에 이미 정해 둔 계획일 때" },
+      { f: "I'll ~", re: /\b(?:i'll|i will|we'll|we will)\b/, use: "말하는 그 자리에서 정했거나, 해 주겠다고 약속할 때" }] },
+    { same: "미안하거나 말을 걸 때", items: [
+      { f: "Excuse me", re: /\bexcuse me\b/, cue: "말을 걸거나 지나갈 때", use: "모르는 사람에게 말을 걸거나 길을 비켜 달라고 할 때" },
+      { f: "I'm sorry", re: /\bi'm sorry\b|\bi am sorry\b|^ sorry\b/, use: "이미 잘못했거나 폐를 끼쳐서 사과할 때" }] },
+    { same: "안부 묻기", items: [
+      { f: "How's it going?", re: /\bhow's it going\b|\bhow is it going\b/, cue: "편한 안부 · 친구, 동료", use: "친구나 동료에게 가볍게 인사할 때" },
+      { f: "How are you?", re: /\bhow are you\b/, cue: "누구에게나 쓰는 안부", use: "처음 보는 사람을 포함해 누구에게나 쓸 때" }] },
+    { same: "얼마나, 몇", items: [
+      { f: "How much ~?", re: /\bhow much\b/, cue: "값이나 셀 수 없는 것", use: "값을 묻거나 물, 시간처럼 셀 수 없는 것의 양을 물을 때" },
+      { f: "How many ~?", re: /\bhow many\b/, cue: "하나둘 셀 수 있는 것", use: "사람, 개수처럼 하나둘 셀 수 있는 것을 물을 때" }] },
+    { same: "조금", items: [
+      { f: "a few ~", re: /\ba few\b/, cue: "하나둘 셀 수 있는 것", use: "a few minutes 처럼 셀 수 있는 것 앞에" },
+      { f: "a little ~", re: /\ba little\b/, use: "a little water 처럼 셀 수 없는 것 앞에, 또는 '약간'이라는 뜻으로" }] },
+    { same: "좀, 어떤", items: [
+      { f: "some", re: /\bsome\b/, use: "보통 문장이나, 무언가를 권하고 부탁할 때" },
+      { f: "any", re: /\bany\b/, use: "'~ 있나요?' 하고 묻거나 '하나도 없다'고 할 때" }] },
+    { same: "~ 때문에", items: [
+      { f: "because of + 명사", re: /\bbecause of\b/, use: "뒤에 the rain 처럼 이름말만 올 때" },
+      { f: "because + 문장", re: /\bbecause (?!of\b)/, use: "뒤에 it rained 처럼 주어와 동사가 있는 문장이 올 때" }] },
+    { same: "~까지", items: [
+      { f: "by ~", re: /\bby (?=(?:\d|noon|midnight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|tonight|then|next|the end|one|two|three|four|five|six|seven|eight|nine|ten)\b)/, cue: "마감 · 그때까지 끝내기", use: "그때까지 한 번 끝내면 되는 마감일 때" },
+      { f: "until ~", re: /\b(?:until|till)\b/, cue: "그때까지 계속", use: "그때까지 같은 상태가 계속될 때" }] },
+    { same: "~부터, ~ 동안", items: [
+      { f: "since ~", re: /\bsince\b/, use: "since Monday 처럼 시작한 때를 말할 때" },
+      { f: "for ~", re: /\bfor (?=(?:a|an|\d+|two|three|four|five|six|seven|eight|nine|ten|many|several)\b(?: \w+)? ?(?:minutes?|hours?|days?|weeks?|months?|years?|while|long)\b)/, use: "for three days 처럼 이어진 길이를 말할 때" }] },
+    { same: "해냈어요", items: [
+      { f: "managed to ~", re: /\bmanaged? to\b/, cue: "애써서 겨우 해냄", use: "어려웠는데 애써서 겨우 해냈을 때" },
+      { f: "was able to ~", re: /\b(?:was|were) able to\b/, use: "힘들었다는 느낌 없이 그때 할 수 있었다고 할 때" }] },
+  ],
+  ja: [
+    { same: "~해 주세요 (부탁)", items: [
+      { f: "〜ていただけないでしょうか", re: /[てで]いただけ(?:ないでしょうか|ませんか|ませんでしょうか)/, cue: "아주 정중한 부탁 · 거래처, 윗사람", use: "거래처나 윗사람에게, 어려운 부탁을 아주 정중하게 할 때" },
+      { f: "〜ていただけますか", re: /[てで]いただけますか/, cue: "정중한 부탁 · 직장, 손님", use: "직장이나 손님에게 정중하게 부탁할 때" },
+      { f: "〜てもらえますか", re: /[てで]もらえ(?:ます|ません|ない|る)/, cue: "부드러운 부탁 · 동료, 가게", use: "동료나 가게 직원에게 부드럽게 부탁할 때" },
+      { f: "〜てくれる？", re: /[てで]くれ(?:る$|ない$|ますか|ませんか)/, cue: "편한 부탁 · 친구, 가족", use: "친구나 가족에게 편하게 부탁할 때" },
+      { f: "〜てください", re: /[てで](?:ください|下さい)/, use: "안내나 지시에 가까운 말. 윗사람에게는 강하게 들릴 수 있음" }] },
+    { same: "~할 수밖에 없다", items: [
+      { f: "〜ざるを得ない", re: /ざるをえ/, cue: "내키지 않지만 사정상 · 딱딱한 말", use: "내키지 않지만 사정상 다른 길이 없을 때. 회의나 글에서 쓰는 딱딱한 말" },
+      { f: "〜ないわけにはいかない", re: /ないわけに(?:は|も)(?:い|行)/, cue: "의리, 체면, 책임 때문에", use: "의리, 체면, 책임 때문에 안 하고 넘어갈 수 없을 때" },
+      { f: "〜しかない", re: /しか(?:ない|ありません|なかった)/, cue: "남은 방법이 그것뿐 · 일상 말", use: "남은 방법이 그것뿐일 때. 일상에서 가장 편하게 씀" },
+      { f: "〜を余儀なくされる", re: /余儀なく|よぎなく/, cue: "바깥 사정에 밀려 · 뉴스, 글", use: "재해나 사고 같은 바깥 사정에 밀렸을 때. 뉴스나 글에서 씀" }] },
+    { same: "~할 수 없다", items: [
+      { f: "〜わけにはいかない", re: /わけに(?:は|も)(?:い|行)/, not: /ないわけに/, cue: "할 수는 있지만 도리나 사정상 안 됨", use: "하려면 할 수 있지만 도리나 사정상 그러면 안 될 때" },
+      { f: "〜かねます", re: /かねま/, cue: "손님, 거래처에 정중히 거절", use: "손님이나 거래처에 못 한다고 정중히 거절할 때" },
+      { f: "〜どころではない", re: /どころ(?:では|じゃ)/, cue: "바쁘거나 급해서 그럴 여유가 없음", use: "바쁘거나 급한 일이 있어 그럴 여유가 없을 때" },
+      { f: "〜ことができない", re: /(?:こと|事)が(?:できな|できませ|出来な|出来ませ)/, use: "능력이나 조건이 안 돼서 못 할 때" }] },
+    { same: "꼭 ~인 것은 아니다", items: [
+      { f: "〜とは限らない", re: /とは(?:限|かぎ)(?:ら|り)/, cue: "일반론 · 예외도 있다", use: "'늘 그런 것은 아니고 예외도 있다'고 일반적인 이야기를 할 때" },
+      { f: "〜わけではない", re: /わけ(?:では|じゃ)/, cue: "오해 풀기 · 그런 뜻은 아니다", use: "상대가 짐작한 것을 '그런 뜻은 아니다'라고 바로잡을 때" }] },
+    { same: "~해야 한다", items: [
+      { f: "〜なければならない", re: /なければな[らり]/, cue: "규칙, 의무 · 딱딱한 말", use: "규칙이나 의무를 딱딱하게 말할 때" },
+      { f: "〜ないといけない", re: /ないと(?:いけ|だめ|ダメ)|なければい[けか]|なくてはい[けか]/, cue: "그때그때 내 할 일 · 일상 말", use: "그때그때 내가 할 일을 일상에서 말할 때" },
+      { f: "〜なきゃ / 〜なくちゃ", re: /なきゃ|なくちゃ/, cue: "친구에게나 혼잣말로", use: "친구에게 말하거나 혼잣말할 때" },
+      { f: "〜べきだ", re: /べき/, cue: "그것이 마땅하다는 내 의견", use: "도리로 보아 그것이 마땅하다고 의견을 말할 때" },
+      { f: "〜たほうがいい", re: /[ただ](?:ほう|方)が(?:いい|良い|よい)/, cue: "상대에게 조언", use: "안 하면 좋지 않을 것 같아 상대에게 조언할 때" }] },
+    { same: "~인 것 같다", items: [
+      { f: "〜らしい", re: /らしい/, not: /素晴らし|すばらし|珍し|めずらし|愛らし|あいらし|男らし|女らし|自分らし|人らし/, cue: "들은 말이나 근거가 있음", use: "남에게 들었거나 바깥에 근거가 있을 때" },
+      { f: "〜みたいだ", re: /みたい(?:だ|です|$|な)/, not: /[てで]みたい/, cue: "내가 보고 느끼기에 · 편한 말", use: "내가 보고 느낀 것을 편하게 말할 때" },
+      { f: "〜はずだ", re: /はず/, not: /はずかし/, cue: "근거가 있어 거의 확신", use: "일정이나 약속 같은 근거가 있어 거의 확신할 때" },
+      { f: "〜かもしれない", re: /かも(?:しれ|知れ|$)/, cue: "반반 · 잘 모르겠음", use: "그럴 수도 있고 아닐 수도 있을 때" }] },
+    { same: "~하면", items: [
+      { f: "〜たら", re: /[いしっんきちりびみ]?[ただ]ら(?!け|な|し|い)/, not: /くだら|ただら|はたら/, use: "'~하고 나면'처럼 한 번 있을 일이나 약속을 말할 때. 대화에서 가장 넓게 씀" },
+      { f: "〜なら", re: /なら(?!な|ば|い|ず|ぶ|べ|ん)/, not: /さよなら|さようなら/, use: "상대가 꺼낸 말을 받아 '그런 거라면' 하고 권하거나 답할 때" },
+      { f: "〜ば", re: /[けせてねべめれえげ]ば/, not: /なければ|たとえば|例えば/, use: "그 조건만 갖춰지면 된다고 조건을 앞세울 때" }] },
+    { same: "~하기 위해, ~하도록", items: [
+      { f: "〜ために", re: /ために/, use: "합격, 이직처럼 내 의지로 이루려는 목표를 말할 때" },
+      { f: "〜ように", re: /ように/, not: /ようにな|のように|ようにし|ようにい|ように言|ように見/, use: "늦지 않도록, 들리도록처럼 그런 상태가 되기를 바랄 때" }] },
+    { same: "~하게 되다, ~하기로 하다", items: [
+      { f: "〜ことにする", re: /(?:こと|事)に(?:する|した|しま|して)/, cue: "내가 스스로 정함", use: "내가 스스로 마음먹고 정했을 때" },
+      { f: "〜ことになる", re: /(?:こと|事)にな/, cue: "회사나 상황이 정함", use: "회사나 상황에 따라 그렇게 정해졌을 때" },
+      { f: "〜ようになる", re: /ようにな/, cue: "습관이나 능력이 바뀜", use: "전에는 안 그랬는데 습관이나 능력이 바뀌었을 때" }] },
+    { same: "~해 버리다", items: [
+      { f: "〜てしまう", re: /[てで]しま/, cue: "직장에서도 쓰는 말투", use: "직장이나 정중한 자리에서도 쓸 수 있는 말투" },
+      { f: "〜ちゃう", re: /(?:ちゃ|じゃ)(?:う|っ|い)/, not: /ちゃいけ|じゃいけ|じゃい[やけ]|おもちゃ|赤ちゃ|あかちゃ/, cue: "편한 말투 · 친구, 가족", use: "친구나 가족에게 편하게 말할 때" }] },
+    { same: "~라서 (이유)", items: [
+      { f: "〜ものだから", re: /もの?んで|もので|もん(?:だから|で)|ものだから/, cue: "사정을 들어 변명하듯", use: "그럴 만한 사정이 있었다고 변명할 때" },
+      { f: "〜ので", re: /ので/, not: /もので/, cue: "부드럽게 이유 대기 · 직장, 윗사람", use: "직장이나 윗사람에게 이유를 부드럽게 말할 때" },
+      { f: "〜から", re: /(?:だ|です|ます|ません|い|った|した|る)から/, not: /だからこそ/, use: "내 생각이나 이유를 또렷하게 말할 때. 부탁하거나 사과할 때는 조금 세게 들림" }] },
+    { same: "~함에 따라", items: [
+      { f: "〜につれて", re: /につれ/, cue: "한쪽이 변하면 조금씩 같이 변함", use: "시간이나 나이처럼 한쪽이 변하면 조금씩 같이 변할 때" },
+      { f: "〜に伴って", re: /に(?:伴|ともな)/, cue: "큰 변화가 딸려 옴 · 딱딱한 말", use: "인구 감소나 이전 같은 큰 변화에 다른 일이 딸려 올 때. 글이나 업무에서 씀" },
+      { f: "〜に従って", re: /に(?:従|したが)/, use: "변화에 맞춰서, 또는 규칙이나 지시를 따를 때" },
+      { f: "〜に応じて", re: /に(?:応|おう)じ/, cue: "상황이나 수준에 맞춰 다르게", use: "나이, 예산, 상황에 맞춰 내용을 다르게 할 때" }] },
+    { same: "~에 대해, ~에 관해", items: [
+      { f: "〜にとって", re: /にとって/, cue: "그 사람 입장에서 보면", use: "'나에게는 소중하다'처럼 그 사람 입장에서 평가할 때" },
+      { f: "〜に対して", re: /に(?:対|たい)し/, cue: "동작이나 태도가 향하는 상대", use: "손님에게 친절하다처럼 동작이나 태도가 향하는 상대를 말할 때. 둘을 견줄 때도 씀" },
+      { f: "〜をめぐって", re: /を(?:めぐ|巡)/, cue: "여럿이 다투거나 논의하는 문제", use: "여러 사람이 다투거나 논의하는 문제를 말할 때" },
+      { f: "〜に関して", re: /に(?:関|かん)し/, cue: "다루는 주제 · 딱딱한 말", use: "회의나 글에서 다루는 주제를 말할 때" },
+      { f: "〜につきまして", re: /につきまして/, cue: "손님, 거래처에 정중하게", use: "손님이나 거래처에 정중하게 주제를 꺼낼 때" },
+      { f: "〜について", re: /について/, use: "일상에서 다루는 주제를 말할 때 가장 흔하게 씀" }] },
+    { same: "~을 바탕으로", items: [
+      { f: "〜を踏まえて", re: /を(?:踏まえ|ふまえ)/, cue: "앞선 결과나 의견을 고려해서", use: "앞선 결과나 의견을 고려해서 다음 판단을 할 때" },
+      { f: "〜をもとに", re: /を(?:もと|基|元)に/, cue: "재료로 삼아 만들기", use: "자료나 경험을 재료로 삼아 무언가를 만들 때" },
+      { f: "〜に基づいて", re: /に(?:基|もと)づ/, cue: "규칙이나 자료를 근거로", use: "규칙, 법, 자료를 근거로 그대로 따를 때" },
+      { f: "〜を前提に", re: /を前提に/, cue: "그것이 정해졌다고 치고", use: "그것이 이미 정해졌다고 치고 이야기할 때" }] },
+    { same: "너무 ~해서 견딜 수 없다", items: [
+      { f: "〜てたまらない", re: /[てで]たまら/, cue: "몸이나 마음이 참기 힘듦", use: "덥다, 보고 싶다처럼 몸이나 마음이 참기 힘들 때" },
+      { f: "〜てならない", re: /[てで]なら(?:ない|な|ず)/, cue: "저절로 드는 마음 · 딱딱한 말", use: "걱정이나 아쉬움이 저절로 들 때. 글에서 쓰는 딱딱한 말" },
+      { f: "〜てしょうがない", re: /[てで](?:しょうが|しかたが|仕方が)/, cue: "편한 말투", use: "친구에게 편하게 말할 때" }] },
+    { same: "~하기 쉽다, ~한 기미", items: [
+      { f: "〜がち", re: /がち/, cue: "자주 그렇게 되는 버릇이나 경향", use: "자주 그렇게 되는 경향을 말할 때. 좋지 않은 일에 많이 씀" },
+      { f: "〜気味", re: /気味|ぎみ/, cue: "지금 조금 그런 기색", use: "감기 기운처럼 지금 조금 그런 기색이 있을 때" }] },
+    { same: "점점 ~하다", items: [
+      { f: "〜つつある", re: /つつあ/, cue: "변하는 중 · 뉴스, 글", use: "변화가 한창 진행 중일 때. 뉴스나 글에서 씀" },
+      { f: "〜一方だ", re: /一方(?:だ|です)/, cue: "나쁜 쪽으로만 계속", use: "한쪽으로만 계속 변할 때. 나쁜 변화에 많이 씀" }] },
+    { same: "~한 채", items: [
+      { f: "〜っぱなし", re: /っぱなし/, cue: "그대로 내버려 둠 · 불만이나 반성", use: "해야 할 뒷일을 안 하고 내버려 두었을 때. 불만이나 반성이 담김" },
+      { f: "〜まま", re: /まま(?!さん)/, not: /わがまま/, cue: "그 상태 그대로", use: "좋고 나쁨 없이 그 상태 그대로라고 할 때" }] },
+    { same: "~인데도, ~하지만", items: [
+      { f: "〜にもかかわらず", re: /にも(?:かかわ|関わ|拘)/, cue: "딱딱한 말 · 뉴스, 업무", use: "사실을 담담하게 말할 때. 뉴스나 업무에서 씀" },
+      { f: "〜ものの", re: /ものの/, cue: "하기는 했지만 결과는 아쉬움", use: "하기는 했는데 뒤가 기대만큼 안 됐을 때" },
+      { f: "〜とはいえ", re: /とはい?え|とは言え/, cue: "앞말을 인정하고 단서 달기", use: "앞말을 인정하면서 '그래도' 하고 단서를 달 때" },
+      { f: "〜のに", re: /のに/, not: /ものに/, use: "뜻밖이거나 못마땅한 마음을 담아 편하게 말할 때" }] },
+    { same: "~뿐 아니라", items: [
+      { f: "〜にとどまらず", re: /にとどまら/, cue: "더 넓은 데까지 번짐 · 글", use: "영향이나 범위가 더 넓은 데까지 번질 때. 글에서 씀" },
+      { f: "〜に限らず", re: /に(?:限|かぎ)らず/, cue: "그 대상만이 아니라 다른 데도", use: "젊은이만이 아니라 모두처럼, 대상이 더 넓다고 할 때" },
+      { f: "〜ばかりか", re: /ばかりか/, cue: "놀라움을 담아 거기다가 또", use: "한술 더 뜬다는 놀라움을 담아 말할 때" },
+      { f: "〜だけでなく", re: /だけ(?:で|じゃ)な/, use: "일상과 업무 어디서나 쓰는 가장 흔한 말" }] },
+    { same: "말을 꺼내기 전에 덧붙이는 말", items: [
+      { f: "恐れ入りますが", re: /(?:恐れ|おそれ)(?:入|い)りますが/, cue: "부탁이나 질문을 꺼내기 전에", use: "손님이나 거래처에 부탁이나 질문을 꺼내기 전에" },
+      { f: "申し訳ございませんが", re: /(?:申し訳|もうしわけ)(?:ございません|ありません|ない)(?:が|けど|です)/, cue: "거절하거나 폐를 끼칠 때", use: "거절하거나 상대에게 폐를 끼칠 때" },
+      { f: "せっかくですが", re: /せっかくです/, cue: "초대나 제안을 거절할 때", use: "상대의 초대나 제안을 고맙지만 거절할 때" },
+      { f: "あいにく", re: /あいにく|生憎/, cue: "하필 사정이 안 맞을 때", use: "재고나 일정처럼 하필 사정이 안 맞을 때" },
+      { f: "差し支えなければ", re: /(?:差し支え|さしつかえ)なけ/, cue: "말하기 곤란할 수도 있는 것을 물을 때", use: "상대가 말하기 곤란할 수도 있는 것을 조심스럽게 물을 때" }] },
+  ],
+};
+const useNorm = (t) => (LANG === "en"
+  ? " " + String(t || "").toLowerCase().replace(/[’‘]/g, "'").replace(/[^a-z0-9' ]+/g, " ").replace(/\s+/g, " ").trim() + " "
+  : patNorm(t));
+// notRaw: 대문자를 봐야 아는 것(I'm going to Seoul 은 계획의 going to 가 아님)
+const useHit = (it, norm, raw = "") => it.re.test(norm) && !(it.not && it.not.test(norm)) && !(it.notRaw && it.notRaw.test(raw));
+// 말하기 전 힌트 아래에 붙일 쓰임새. 문장에 cue 가 있는 표현이 없으면 null
+function useCueEl(target) {
+  const t = useNorm(target);
+  for (const g of USE_GROUPS[LANG] || []) {
+    const it = g.items.find((x) => useHit(x, t, target));
+    if (it?.cue) return el("div", { class: "use-cue" }, el("b", {}, "쓰임새"), el("span", {}, it.cue));
+  }
+  return null;
+}
+// 모범 문장의 표현 대신 같은 묶음의 다른 표현으로 말했나: { same, a: 이 문장, b: 내 말 } 또는 null
+function useTwin(target, said) {
+  if (!said) return null;
+  const t = useNorm(target), h = useNorm(said);
+  for (const g of USE_GROUPS[LANG] || []) {
+    const a = g.items.find((x) => useHit(x, t, target));
+    if (!a || useHit(a, h)) continue;
+    const b = g.items.find((x) => x !== a && useHit(x, h) && !useHit(x, t));
+    if (b) return { same: g.same, a, b };
+  }
+  return null;
+}
+// 영어: 모범에 없는 a / an / the 를 넣어 말했을 때(have a lunch). 색칠 화면은 모범의 낱말만 보여 줘서 군더더기가 안 보였음
+function extraArticle(target, said) {
+  if (LANG !== "en" || !said) return "";
+  const t = useNorm(target), h = useNorm(said);
+  for (const m of h.matchAll(/ (a|an|the) (?=([a-z']+) )/g)) {
+    const w = m[2];
+    if (!t.includes(` ${w} `) || new RegExp(` (?:a|an|the|my|your|his|her|our|their|this|that) ${w} `).test(t)) continue;
+    // 모범에서도 바로 앞 낱말이 같을 때만(자리가 다른 낱말끼리 잘못 견주지 않게)
+    const before = (h.slice(0, m.index).match(/([a-z0-9']+)$/) || [])[1];
+    if (!before || !t.includes(` ${before} ${w} `)) continue;
+    const meal = /^(?:breakfast|lunch|dinner|brunch|supper)$/.test(w);
+    return `「${m[1]} ${w}」로 들렸어요. 여기서는 ${m[1]} 없이 「${before} ${w}」라고 해요.` + (meal ? " 식사 이름 앞에는 보통 a를 붙이지 않아요." : "");
+  }
+  return "";
+}
+// 결과 화면에 붙이는 풀이(비슷한 표현 견주기 + 관사). 적을 것이 없으면 null
+function useNoteEl(target, said) {
+  const tw = useTwin(target, said), art = extraArticle(target, said);
+  if (!tw && !art) return null;
+  const row = (tag, x, cls) => el("div", { class: "use-row " + cls }, el("div", { class: "use-row-h" }, el("span", {}, tag), el("b", { lang: LANG }, x.f)), el("div", {}, x.use));
+  return el("div", { class: "use-note" },
+    tw ? [el("div", { class: "use-h" }, `「${tw.same}」, 언제 쓸까요`), row("이 문장", tw.a, "is-a"), row("내 말", tw.b, "is-b")] : null,
+    art ? el("div", { class: "use-art" }, art) : null);
+}
+// 통과했어도 읽어 볼 것이 있나(빨간 글자나 풀이가 있음). 있으면 저절로 넘어가지 않음.
+// 사용자 요청(12/22): 「오답이 나왔을 때 읽어볼 수 있게 바로 넘어가지 않도록」. 예전에는 한두 낱말이 달라도 통과로 치고 2.5초 뒤 넘어갔음
+const passHold = (target, said, reading = "") => !!said && (pronDiff(target, said, reading).missed.length > 0 || !!useTwin(target, said) || !!extraArticle(target, said));
+// 맞혔을 때(178, 사용자 요청): 원어민 소리를 한 번 들려주고, 소리가 끝난 뒤에 저절로 다음으로. hold 면 소리만 들려주고 기다림.
+// set 은 타이머를 담아 둘 곳(CR_LES_TIMER · VS_AUTO_TIMER): 화면을 건드리면 부르는 쪽이 그 타이머를 지워 멈춤
+function nativeThenNext(text, { minMs = 1200, set = (t) => { CR_LES_TIMER = t; }, alive = () => true, next = null, hold = false } = {}) {
+  const t0 = Date.now();
+  let endAt = 0;
+  setTimeout(() => { if (alive() && !speakingBtn?.isConnected && !rec) speak(text, { onEnd: () => { endAt = Date.now(); } }); }, 350);
+  if (hold || !next) return;
+  const wait = (ms) => set(setTimeout(() => {
+    if (!alive()) return;
+    const now = Date.now();
+    // 소리가 끝나고 0.5초 뒤. 소리가 끝났다는 신호가 안 오면 12초에 넘어감
+    if (now - t0 >= minMs && ((endAt && now - endAt >= 500) || now - t0 >= 12000)) { set(null); next(); return; }
+    wait(150);
+  }, ms));
+  wait(Math.min(minMs, 600));
+}
+
 // 다른 문형으로 말해서 틀렸을 때 둘을 견주는 한 줄. own = 그 문장의 문형을 이미 알 때 { pattern, pattern_ko }
 function patMixNote(target, said, own = null, all = false) {
-  if (!said || !S?.course?.plan) return "";
+  if (!said || !S?.course?.plan || useTwin(target, said)) return ""; // 쓰임새 풀이(useNoteEl)가 나오는 짝은 거기서 견줌
   const day = CR?.day || 0;
   const plans = S.course.plan.filter((p) => p && !p.test && p.pattern && p.pattern_ko && (all ? !!S.course.done?.[p.n] : p.n <= day && p.n >= day - 12));
   const A = own?.pattern_ko ? patOf(target, [own], true) : patOf(target, plans);
@@ -6409,13 +6650,14 @@ function renderContrastQuiz(root, head, D) {
     onSkip: next,
     passCheck: passOf,
     onDone: (said) => {
-      if (passOf(said)) { passFx({ vol: 0.08 }); put(host, el("div", { class: "note good" }, "⭕ 문형을 맞게 썼어요")); setTimeout(() => { if (host.isConnected) next(); }, 900); return; }
+      if (passOf(said)) { passFx({ vol: 0.08 }); put(host, el("div", { class: "note good" }, "⭕ 문형을 맞게 썼어요"), el("div", { class: "spk-stage", lang: LANG }, q.ja)); nativeThenNext(q.ja, { minMs: 900, alive: () => host.isConnected, next }); return; }
       speak(q.ja);
       const mix = patMixNote(q.ja, said, plan, true);
       put(host, speakResultCard({
         ok: false, label: mix || "이 문형을 넣어 다시 말해 봐요", target: q.ja, keepBadge: true,
         main: said ? pronDiff(q.ja, said, q.reading || "").node : el("div", { class: "spk-stage", lang: "ja" }, q.ja),
         heard: said ? "내 말: " + said : "",
+        said, reading: q.reading || "",
         onRetry: () => put(host, card()),
         onNext: next,
         misLink: said ? el("button", { type: "button", class: "spkc-foot-link", onclick: () => { passFx({ vol: 0.08 }); next(); } }, "맞게 말했는데 잘못 들었어요") : null,
@@ -6540,7 +6782,7 @@ function stepDrills(body, key) {
     const cue = d.pat_ko ? patCue(d.ja, d.ko, { pattern: d.pat, pattern_ko: d.pat_ko }) : pi && !koHasCue(d.ko, pi.ko) ? { tag: "문형 뜻", text: pi.ko } : null;
     const promptKo = fixEnGenderKo(d.ja, d.ko, { hintIfMissing: true });
     put(body, headOf(` · ${TEST_SEC}초 안에 말하면 +3`),
-      answerCard({ prompt: promptKo, sub: cue ? `${cue.tag} · ${cue.text}` : "", limit: TEST_SEC, big: true, expect: d.ja, expectReading: d.reading || "", autoMic: true, quietStop: TEST_QUIET_MS, onDone: (said, sec) => {
+      answerCard({ prompt: promptKo, sub: [cue ? `${cue.tag} · ${cue.text}` : "", useCueEl(d.ja)?.textContent.replace("쓰임새", "쓰임새 · ") || ""].filter(Boolean).join(" / "), limit: TEST_SEC, big: true, expect: d.ja, expectReading: d.reading || "", autoMic: true, quietStop: TEST_QUIET_MS, onDone: (said, sec) => {
         // 바로 판정(모범과 같은지). 뜻이 통하는 다른 표현은 끝에 AI 채점이 따로 인정해 줌
         const okNow = judgeSpeech(d.ja, said, d.reading || "").ok;
         CR.answers[n] = { said, sec, ok: okNow };
@@ -6548,18 +6790,21 @@ function stepDrills(body, key) {
         if (!okNow) { CR.tfix = { i: n }; saveCR(); renderCourse(); return; }
         saveCR();
         passFx();
-        const goNext = () => { clearTimeout(CR_LES_TIMER); CR_TEST_AUTO = true; renderCourse(); };
+        const goNext = () => { clearTimeout(CR_LES_TIMER); stopSpeak(); CR_TEST_AUTO = true; renderCourse(); };
         const nextBtn = el("button", { class: "primary", onclick: goNext }, pos + 1 < activeLen ? "다음 문제 ▶" : (rt ? "합산 채점하기 ▶" : "채점하기 ▶"));
+        const held = passHold(d.ja, said, d.reading || "");
         const okCard = el("div", { class: "card ans" },
           el("div", { class: "verdict v-ok" }, `⭕ 정답${sec <= TEST_SEC ? ` · ⚡${sec.toFixed(1)}초` : ""}`),
-          el("div", { class: "model", lang: LANG }, d.ja),
+          held ? pronDiff(d.ja, said, d.reading || "").node : el("div", { class: "model", lang: LANG }, d.ja),
+          held ? el("div", { class: "note", lang: LANG, style: "text-align:center" }, "내 말: " + said) : null,
+          useNoteEl(d.ja, said),
           LANG === "ja" && d.reading ? el("div", { class: "note", style: "text-align:center" }, d.reading) : null,
           el("div", { class: "note", style: "text-align:center" }, promptKo),
           nextBtn);
         put(body, headOf(""), okCard);
         // 맞히면 저절로 다음 문제로. 문장을 더 보려고 카드를 건드리면 멈춤
         okCard.addEventListener("pointerdown", (e) => { if (e.target !== nextBtn) clearTimeout(CR_LES_TIMER); });
-        CR_LES_TIMER = setTimeout(() => { if (okCard.isConnected && currentView === "course" && !COURSE_AWAY) goNext(); }, 1100);
+        nativeThenNext(d.ja, { minMs: 1100, alive: () => okCard.isConnected && currentView === "course" && !COURSE_AWAY, next: goNext, hold: held });
       } }));
     return;
   }
@@ -6625,6 +6870,7 @@ function testFixCard(body, list) {
       main: mine ? pronDiff(d.ja, mine, reading).node : sent,
       notes: el("div", {}, el("div", { class: "spkc-res-ko" }, fixEnGenderKo(d.ja, d.ko, { hintIfMissing: true })), mix ? el("div", { class: "pat-mix" }, mix.replace("문형이 달라요. ", "")) : null),
       heard: mine ? "내 말: " + mine : "",
+      said: mine, reading,
       onRetry: startGo,
       onNext: next,
       onTouch: () => clearTimeout(CR_LES_TIMER),
@@ -6667,6 +6913,7 @@ function testFixCard(body, list) {
         main: ok || !said ? sent : pronDiff(d.ja, said, reading).node,
         notes: el("div", { class: "spkc-res-ko" }, d.ko),
         heard: ok ? "" : said ? "내 말: " + said : "듣고 나서 🎤를 눌러 따라 말해 보세요",
+        said, reading, native: { alive: () => body.contains(sent) || body.querySelector(".spkc-result") },
         onNext: next,
         onRetry: q.retry,
         misLink: !ok && said ? el("button", { type: "button", class: "spkc-foot-link", onclick: () => { passFx({ vol: 0.1 }); addSpokenCount(1); markFixed(); saveCR(); next(); } }, "맞게 말했는데 잘못 들었어요") : null,
@@ -7096,6 +7343,9 @@ function stepCourseBlitz(body) {
         // 상황 문제(일본어): 낱말이 모범 문장과 달라도 문형을 맞게 골랐으면 통과(모범 문장과 견줘 보여 줌)
         const sitMain = sitOn && B.mode === "main";
         if (!jg.ok && it.cold) { const mix = patMixNote(it.ja, said, it.old ? { pattern: it.pat, pattern_ko: it.pat_ko } : CR.plan); if (mix) jg.why = sitMain ? mix.replace("문형이 달라요. ", "모범 답과 다른 문형이에요. ") : mix; }
+        const held = !!said && jg.ok && passHold(it.ja, said, it.reading || ""); // 통과했어도 다르게 들린 곳이 있으면 저절로 안 넘어감
+        const useNote = useNoteEl(it.ja, said);
+        if (!jg.ok && useTwin(it.ja, said)) jg.why = "뜻은 비슷해요. 언제 쓰는지만 달라요"; // 「would, like 가 다르게 들렸어요」는 발음 문제처럼 읽혔음(178)
         const pct = jg.pct;
         const patPass = !jg.ok && sitMain && sitPatOk(it, said);
         if (patPass) jg.why = "";
@@ -7121,7 +7371,7 @@ function stepCourseBlitz(body) {
           }
         }
         const doneSent = el("div");
-        if (ok) {
+        if (ok && !held) {
           const dk = mountKaraoke(doneSent, it.ja, { reading: it.reading || "", keys: patKeys, maskMode: "open" });
           dk.revealAll(true);
         }
@@ -7160,6 +7410,7 @@ function stepCourseBlitz(body) {
                 main: r.ok || !r.said ? sent : el("div", {}, chunkWobbleNote(r.parts || chunkOpts[0]?.parts, r.wobbly), pronDiff(it.ja, r.said, it.reading || "").node),
                 notes: el("div", { class: "spkc-res-ko" }, it.ko),
                 heard: r.ok ? "" : r.said ? "내 말: " + r.said : "",
+                said: r.said, reading: it.reading || "", native: { minMs: 2200, alive: () => resCard.isConnected && currentView === "course" && !COURSE_AWAY, next: goNext, hold: passHold(it.ja, r.said, it.reading || "") },
                 onNext: goNext,
                 onRetry: r.retryFull,
                 misLink: !r.ok && r.said ? el("button", { type: "button", class: "spkc-foot-link", onclick: markMisheardPass }, "맞게 말했는데 잘못 들었어요") : null,
@@ -7171,10 +7422,6 @@ function stepCourseBlitz(body) {
                   el("button", { type: "button", onclick: goNext }, B.i + 1 < total ? "다음 문장 ›" : "결과 보기 ›")),
               });
               put(body, head, modeBar, resCard);
-              if (r.ok) {
-                clearTimeout(CR_LES_TIMER);
-                CR_LES_TIMER = setTimeout(() => { if (resCard.isConnected && currentView === "course" && !COURSE_AWAY) goNext(); }, 2200);
-              }
             },
           });
         };
@@ -7205,9 +7452,10 @@ function stepCourseBlitz(body) {
               if (why) { why.style.color = ""; why.style.fontWeight = ""; }
               body.querySelector(".blitz-res-scroll")?.classList.add("is-ok");
             }, () => { if (patWait && !patResolved) { patResolved = true; patLog([{ d: patWait, ok: false, ja: it.ja }]); } }) : null,
-            ok && !patPass ? el("div", { class: "spk-stage", style: "min-height:0;padding:0" }, doneSent) : diff.node,
+            ok && !patPass && !held ? el("div", { class: "spk-stage", style: "min-height:0;padding:0" }, doneSent) : diff.node,
             LANG === "ja" && it.reading ? el("div", { class: "spk-reading" }, it.reading) : null,
             el("div", { class: "spk-hint-row" }, el("span", { class: "spk-hint-tag" }, "Hint"), el("span", {}, koText)),
+            useNote,
             sitMain && it.use_ko ? el("div", { class: "sit-use" }, el("b", {}, "이럴 때 써요"), el("span", {}, it.use_ko)) : null,
             (!ok || pct < 100) && said ? el("div", { class: "note", lang: LANG, style: "text-align:center" }, "내 말(인식): " + said) : !ok ? el("div", { class: "note", lang: LANG, style: "text-align:center" }, "내 말(인식): (무응답)") : null,
             el("div", { class: "spk-compare" }, sp, slow, chunkBtn),
@@ -7228,7 +7476,7 @@ function stepCourseBlitz(body) {
             ok ? altBtn(() => altCard(it.ja, "", it.ko)) : null),
             el("div", { class: "spkc-controls" },
               el("div", { class: "spkc-live-slot" },
-                el("span", { class: "spk-pill " + (ok ? "ok" : "bad") }, patPass ? "✓ 문형이 맞아요" : `${ok ? "✓ 완벽" : "다시 해 봐요"} · ${pct}%${ok && sec <= 5 ? ` · ⚡${sec.toFixed(1)}초` : ""}`)),
+                el("span", { class: "spk-pill " + (ok ? "ok" : "bad") }, patPass ? "✓ 문형이 맞아요" : `${ok ? (held ? "✓ 통과 · 빨간 곳을 봐 주세요" : "✓ 완벽") : "다시 해 봐요"} · ${pct}%${ok && sec <= 5 ? ` · ⚡${sec.toFixed(1)}초` : ""}`)),
               el("div", { class: "row-btns blitz-res-btns" }, retryBtn, nextBtn),
               el("div", { class: "spkc-sub-links" }, !ok && said
                 ? el("button", { type: "button", class: "spkc-foot-link", onclick: markMisheardPass }, "맞게 말했는데 잘못 들었어요")
@@ -7242,8 +7490,8 @@ function stepCourseBlitz(body) {
           // 맞히면 정답 문장·내 발음 인식을 눈으로 확인할 시간(2.5초)을 준 뒤 다음 문장으로(원하면 ▶ 즉시 이동, 카드를 건드리면 멈춤)
           passFx();
           clearTimeout(CR_LES_TIMER);
-          // 상황 문제는 「이럴 때 써요」를 읽을 틈을 더 줌
-          CR_LES_TIMER = setTimeout(() => { if (nextBtn.isConnected && currentView === "course" && !COURSE_AWAY) goNext(); }, sitMain ? 4500 : 2500);
+          // 상황 문제는 「이럴 때 써요」를 읽을 틈을 더 줌. 원어민 소리를 끝까지 들려준 뒤 넘어감(178)
+          nativeThenNext(it.ja, { minMs: sitMain ? 4500 : 2500, alive: () => nextBtn.isConnected && currentView === "course" && !COURSE_AWAY, next: goNext, hold: held || patPass });
           body.querySelector(".blitz-res-scroll")?.addEventListener("pointerdown", () => clearTimeout(CR_LES_TIMER));
         }
       },
@@ -7458,6 +7706,7 @@ function redoCard(body, items) {
         main: ok || !said ? sent : pronDiff(model, said, modelReading).node,
         notes: el("div", { class: "spkc-res-ko" }, it.prompt),
         heard: ok ? "" : said ? "내 말: " + said : "듣고 나서 🎤를 눌러 따라 말해 보세요",
+        said, reading: modelReading, native: { alive: () => !!body.querySelector(".spkc-result") },
         onNext: () => go(at + 1),
         onRetry: q.retry,
         misLink: !ok && said ? el("button", { type: "button", class: "spkc-foot-link", onclick: () => { passFx({ vol: 0.1 }); addSpokenCount(1); markDone(); saveCR(); go(at + 1); } }, "맞게 말했는데 잘못 들었어요") : null,
@@ -7602,9 +7851,10 @@ function stepEnDayReview(body, list) {
       CR.i = at + 1; CR.revRetry = false; saveCR();
       const sent = el("div");
       mountKaraoke(sent, target, { reading: targetRd, keys: useCloze ? [w.ja] : [], maskMode: "open" }).revealAll(ok);
-      const revRateAutoMs = ok && !tries && rvAutoNextOn() ? 3200 : ok && tries ? 2200 : 0;
-      if (revRateAutoMs > 0) CR_LES_TIMER = setTimeout(() => { if (onRev()) renderCourse(); }, revRateAutoMs);
-      else if (!ok) speak(target);
+      const revHold = ok && passHold(target, said, targetRd);
+      const revRateAutoMs = revHold ? 0 : ok && !tries && rvAutoNextOn() ? 3200 : ok && tries ? 2200 : 0;
+      if (ok) nativeThenNext(target, { minMs: revRateAutoMs, alive: () => onRev() && !!resCard?.isConnected, next: () => renderCourse(), hold: !revRateAutoMs });
+      else speak(target);
       const unqueue = () => { if (willRetry && CR.queue[CR.queue.length - 1] === idx) CR.queue.pop(); };
       const markRevMisheard = () => {
         halt(); unqueue();
@@ -7657,6 +7907,7 @@ function stepEnDayReview(body, list) {
               main: q.ok || !q.said ? s2 : el("div", {}, chunkWobbleNote(q.parts || chunkOpts[0]?.parts, q.wobbly), pronDiff(target, q.said, targetRd).node),
               notes: w.meaning_ko ? el("div", { class: "spkc-res-ko" }, w.meaning_ko) : null,
               heard: q.ok ? "" : q.said ? "내 말: " + q.said : "",
+              said: q.said, reading: targetRd, native: { alive: onRev },
               onNext: () => { halt(); renderCourse(); },
               onRetry: q.retryFull,
               misLink: !q.ok && q.said ? el("button", { type: "button", class: "spkc-foot-link", onclick: markRevMisheard }, "맞게 말했는데 잘못 들었어요") : null,
@@ -7694,6 +7945,7 @@ function stepEnDayReview(body, list) {
         notes: (useCloze && w.example_ko) || ((isLongSent || w.pat) && w.meaning_ko)
           ? el("div", {}, el("div", { class: "spkc-res-ko" }, useCloze ? w.example_ko : w.meaning_ko), revMix ? el("div", { class: "pat-mix" }, revMix.replace("문형이 달라요. ", "")) : null) : null,
         heard: ok ? "" : said ? "내 말: " + said : "듣고 나서 🎤를 눌러 따라 말해 보세요",
+        said, reading: targetRd,
         onNext: () => { halt(); renderCourse(); },
         // 바로 다시 말하기: 기본은 통째로 다시 말하기(나눠 말하기는 아래 ✂️ 버튼으로 선택)
         onRetry: () => { halt(); unqueue(); CR.i = at; CR.revRetry = true; saveCR(); renderCourse(); },
@@ -8503,9 +8755,9 @@ function stepQa(body) {
         });
         if (ok && q.reaction_ja) {
           cfReact.setMood("smile", "speaking");
-          speak(q.reaction_ja, { onEnd: () => { cfReact.setMood("smile", ""); setTimeout(() => autoNext(700), 0); } });
+          speak(q.model_ja, { onEnd: () => { if (nextBtn.isConnected) speak(q.reaction_ja, { onEnd: () => { cfReact.setMood("smile", ""); setTimeout(() => autoNext(700), 0); } }); } });
         } else {
-          speak(q.model_ja);
+          speak(q.model_ja, { onEnd: () => { if (ok) autoNext(700); } });
         }
 
         const doneSent = el("div");
@@ -8518,7 +8770,7 @@ function stepQa(body) {
         const nextBtn = el("button", { class: "primary", style: "margin-top:0", onclick: () => { clearTimeout(CR_LES_TIMER); stopSpeak(); stopMyAudio(); CR.i++; CR.qaPhase = "ask"; CR.qaRetry = false; saveCR(); renderCourse(); } }, CR.i + 1 < list.length ? "다음 질문 ▶" : "오늘 정리 ▶");
         // 맞히면 맞장구를 다 듣고 저절로 다음 질문으로. 결과를 더 보려고 화면을 건드리면 멈춤
         let touched = false;
-        const autoNext = (ms) => { if (!ok || touched) return; clearTimeout(CR_LES_TIMER); CR_LES_TIMER = setTimeout(() => { if (nextBtn.isConnected && currentView === "course" && !COURSE_AWAY) nextBtn.click(); }, ms); };
+        const autoNext = (ms) => { if (!ok || touched || passHold(q.model_ja, said, q.model_reading || "")) return; clearTimeout(CR_LES_TIMER); CR_LES_TIMER = setTimeout(() => { if (nextBtn.isConnected && currentView === "course" && !COURSE_AWAY) nextBtn.click(); }, ms); };
 
         body.className = "";
         put(body,
@@ -8528,7 +8780,8 @@ function stepQa(body) {
               el("span", { class: "spk-stage-tag" }, `일치 ${jg.pct}%`),
               el("span", { class: "spk-pill " + (ok ? "ok" : "bad") }, ok ? "✓ 자연스러워요" : "다시 확인"),
               starBtn({ text: q.model_ja, reading: q.model_reading || "", meaning_ko: q.hint_ko || "", kind: "sentence" })),
-            ok ? el("div", { class: "spk-stage", style: "min-height:48px;padding:8px 0" }, doneSent) : pronDiff(q.model_ja, said, q.model_reading || "").node,
+            ok && !passHold(q.model_ja, said, q.model_reading || "") ? el("div", { class: "spk-stage", style: "min-height:48px;padding:8px 0" }, doneSent) : pronDiff(q.model_ja, said, q.model_reading || "").node,
+            useNoteEl(q.model_ja, said),
             LANG === "ja" && q.model_reading ? el("div", { class: "spk-reading" }, q.model_reading) : null,
             el("div", { class: "spk-compare" }, sp),
             pronSelfCheckBar(q.model_ja, audioUrl),
@@ -8543,7 +8796,6 @@ function stepQa(body) {
             }, true) : null),
           el("div", { class: "row-btns step-bottom-bar" }, retryBtn, nextBtn));
         [...body.children].forEach((ch) => { if (!ch.contains(nextBtn)) ch.addEventListener("pointerdown", () => { touched = true; clearTimeout(CR_LES_TIMER); }); });
-        if (ok && !q.reaction_ja) autoNext(1500);
       },
     }));
 }
@@ -10575,7 +10827,8 @@ function rvResult(root, head, x, r) {
     : null;
   const canRate = firstOk && !practice && rvRecords(x);
   const gaveUpRate = !r.ok && !r.said && !practice && rvRecords(x);
-  const autoMs = r.ok ? (canRate ? (rvAutoNextOn() ? (r.patPass ? 4500 : 3200) : 0) : 2200) : 0;
+  const rvHold = r.ok && !r.wordOnly && passHold(r.target, r.said, rRd);
+  const autoMs = r.ok && !rvHold ? (canRate ? (rvAutoNextOn() ? (r.patPass ? 4500 : 3200) : 0) : 2200) : 0;
   const rateBar = canRate
     ? rvGradeBar(x, {
         current: VS.out[x.id]?.grade || "good",
@@ -10606,7 +10859,7 @@ function rvResult(root, head, x, r) {
   const label = r.patPass ? "✓ 문형이 맞아요" : mix ? "문형이 달라요" : r.ok ? (practice ? (x.stage === "read" ? "✓ 좋아요" : "✓ 통과") : firstOk ? (r.wordOnly || !x.useEx ? "✓ 통과" : "✓ 문장까지 통과!") : "좋아요! 내일 한 번 더 나와요") : r.said ? (x.stage && x.stage !== "read" ? "다시 확인 · 두 장 뒤에 또 나와요" : "다시 확인") : "정답";
   if (r.ok) {
     passFx(firstOk ? {} : { vol: 0.1 });
-    if (autoMs > 0) VS_AUTO_TIMER = setTimeout(() => { VS_AUTO_TIMER = null; if (VS.phase === "rv" && VS.i === r.idx) r.go(r.idx + 1); }, autoMs);
+    nativeThenNext(r.target, { minMs: autoMs, set: (t) => { VS_AUTO_TIMER = t; }, alive: () => VS.phase === "rv" && VS.i === r.idx && currentView === "weak" && !!card?.isConnected, next: () => r.go(r.idx + 1), hold: !autoMs });
   } else {
     speak(r.target);
   }
@@ -10634,6 +10887,7 @@ function rvResult(root, head, x, r) {
           main: q.ok || !q.said ? s2 : el("div", {}, chunkWobbleNote(q.parts || chunkOpts[0]?.parts, q.wobbly), pronDiff(r.target, q.said, rRd).node),
           notes: koLine ? el("div", { class: "spkc-res-ko" }, koLine) : null,
           heard: q.ok ? "" : q.said ? "내 말: " + q.said : "",
+          said: q.said, reading: rRd, native: { alive: () => VS.phase === "rv" && VS.i === r.idx && currentView === "weak" },
           onNext: () => r.go(r.idx + 1),
           onRetry: q.retryFull,
           misLink: !q.ok && q.said ? el("button", { type: "button", class: "spkc-foot-link", onclick: () => { rvUnrepeat(x); if (!practice) rvSetGrade(x, "good", r.idx); passFx({ vol: 0.1 }); r.go(r.idx + 1); } }, "맞게 말했는데 잘못 들었어요") : null,
@@ -10679,6 +10933,7 @@ function rvResult(root, head, x, r) {
           useSit && x.use_ko ? el("div", { class: "sit-use" }, el("b", {}, "이럴 때 써요"), el("span", {}, x.use_ko)) : null)
       : koLine ? el("div", { class: "spkc-res-ko" }, koLine) : null,
     heard: r.ok ? "" : r.said ? "내 말: " + r.said : "듣고 나서 🎤를 눌러 따라 말해 보세요",
+    said: r.wordOnly ? "" : r.said, reading: rRd,
     onNext: () => r.go(r.idx + 1),
     onRetry: () => { clearVocabAutoTimer(); stopSpeak(); VS.retry = true; renderWeak(); },
     misLink: misB || rateBar,
@@ -10754,7 +11009,7 @@ function rvGramCard(root, head, x, idx, go) {
     };
     return b;
   }));
-  const card = el("div", { class: "card spk-card rv-listen rv-quiz", onclick: () => { if (wrong) go(idx + 1); else if (picked) clearVocabAutoTimer(); } },
+  const card = el("div", { class: "card spk-card rv-listen rv-quiz", onclick: () => { if (picked) clearVocabAutoTimer(); } },
     el("div", { class: "les-quiz-scroll" },
       el("div", { class: "les-quiz-top" },
         el("span", { class: "spkc-badge st-blind" }, `🔇 문형 문제 · ${x.n}회차`),
@@ -10897,7 +11152,7 @@ function rvSilentCard(root, head, x, idx, go) {
       rvRevealFit(card, grid);
     } else {
       rvRevealFit(card, grid);
-      // 연습 단계는 1초 뒤 스스로 다음. 틀리면 정답을 읽고 카드 아무 데나 누르면 다음
+      // 연습 단계는 1초 뒤 스스로 다음. 틀리면 정답을 읽고 「다음」을 눌러야 넘어감(178. 예전에는 카드 아무 데나 눌러도 넘어갔음)
       if (ok) VS_AUTO_TIMER = setTimeout(() => { VS_AUTO_TIMER = null; if (VS.phase === "rv" && VS.i === idx) go(idx + 1); }, 1000);
     }
   };
@@ -10908,7 +11163,7 @@ function rvSilentCard(root, head, x, idx, go) {
     return b;
   }));
   const card =
-    el("div", { class: "card spk-card rv-listen rv-quiz", onclick: () => { if (wrong) go(idx + 1); else if (picked) { clearVocabAutoTimer(); rateBar?.stopAuto?.(); } } },
+    el("div", { class: "card spk-card rv-listen rv-quiz", onclick: () => { if (picked) { clearVocabAutoTimer(); rateBar?.stopAuto?.(); } } },
       el("div", { class: "les-quiz-scroll" },
         el("div", { class: "les-quiz-top" },
           el("span", { class: "spkc-badge st-cloze" }, "🔇 " + (x.again ? "🔁 다시 · " : ({ pick: "② ", mean: "③ ", final: "④ 마지막 확인 · " }[x.stage] || "")) + (toKo ? `${LNAME} 보고 뜻 고르기` : hasBlank ? "빈칸에 들어갈 말 고르기" : `뜻 보고 ${LNAME} 고르기`)),
@@ -10982,7 +11237,7 @@ function rvListenCard(root, head, x, idx, go) {
     b.onclick = (ev) => { ev.stopPropagation(); finishListen(m === x.m, b); };
     return b;
   }));
-  const card = el("div", { class: "card spk-card rv-listen rv-quiz", onclick: () => { if (wrong) go(idx + 1); else if (picked) { clearVocabAutoTimer(); rateBar?.stopAuto?.(); } } },
+  const card = el("div", { class: "card spk-card rv-listen rv-quiz", onclick: () => { if (picked) { clearVocabAutoTimer(); rateBar?.stopAuto?.(); } } },
     el("div", { class: "les-quiz-scroll" },
       el("div", { class: "les-quiz-top" }, el("span", { class: "spkc-badge st-cloze" }, "듣고 뜻 고르기"), el("div", { class: "rv-listen-ico" }, "🎧"), sp),
       grid, giveUpB, el("div", { class: "les-why-slot" }, reveal, rateSlot)),
