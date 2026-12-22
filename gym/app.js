@@ -30,6 +30,8 @@
   let currentView = "home";
   let routineTabType = "A";
   let activeExId = null;      // 코치 HUD에서 현재 포커스한 종목 ID
+  let activeHold = false;     // 사용자가 방금 직접 고른 종목이면 세트를 다 채웠어도 넘기지 않는다
+  let reopened = false;       // 유산소를 마감한 뒤 머신을 더 하기로 했을 때
   let pendingImage = null;
   let busy = false;
 
@@ -86,7 +88,7 @@
   async function load() {
     S = await api("/api/state");
     routineTabType = ["A", "B"].includes(S.todaySession?.type) ? S.todaySession.type : S.nextType;
-    syncActiveExercise();
+    syncFromChat();
     render();
     renderChat();
   }
@@ -97,24 +99,43 @@
     return S?.routines?.[type] || [];
   }
 
+  // 루틴 밖 종목(유산소 날 머신, 다른 루틴 종목)도 루틴 종목과 같은 꼴로 만든다. 무게는 루틴 목표, 없으면 지난번.
+  function exItem(id) {
+    if (!id || !S) return null;
+    const inPlan = getActivePlan().find((r) => r.id === id) || [...S.routines.A, ...S.routines.B].find((r) => r.id === id);
+    if (inPlan) return inPlan;
+    const c = S.catalog.find((x) => x.id === id);
+    if (!c) return null;
+    const last = G.series(S.sessions.filter((s) => s.date < S.today), id).at(-1);
+    return { ...c, kg: last?.kg ?? c.steps?.[0] ?? 20, reps: last?.reps || 12, sets: 3, note: null, last: last ? { date: last.date, sets: last.sets } : null };
+  }
+  const setsDone = (id) => S?.todaySession?.exercises?.find((e) => e.id === id)?.sets.length || 0;
+
+  // 지금 세트를 적을 수 있는 상태인지. 유산소 날도 머신을 고르면 웨이트 날처럼 다룬다.
+  function liftingNow() {
+    const t = S?.todaySession;
+    if (!t) return false;
+    if (G.isWeight(t)) return !t.finished;
+    return !!activeExId && (!t.finished || reopened);
+  }
+
   function getActiveExercise() {
     const t = S?.todaySession;
+    const picked = exItem(activeExId);
+    if (t && !G.isWeight(t)) return picked;
     const plan = getActivePlan();
-    if (!plan.length) return null;
-    if (activeExId) {
-      const found = plan.find((r) => r.id === activeExId);
-      if (found) return found;
-    }
-    if (t && G.isWeight(t)) {
-      const left = plan.filter((r) => (t.exercises.find((e) => e.id === r.id)?.sets.length || 0) < r.sets);
-      const partial = left.find((x) => t.exercises.some((e) => e.id === x.id));
-      return partial || left[0] || plan[0];
+    if (picked && (activeHold || !t || setsDone(picked.id) < picked.sets)) return picked;
+    if (!plan.length) return picked;
+    if (t) {
+      // 고른 종목을 다 했으면 남은 종목으로: 하다 만 것 먼저, 그다음은 루틴 순서
+      const left = plan.filter((r) => setsDone(r.id) < r.sets);
+      return left.find((r) => setsDone(r.id) > 0) || left[0] || picked || plan.at(-1);
     }
     return plan[0];
   }
 
   function syncActiveExercise(forceExId) {
-    if (forceExId) activeExId = forceExId;
+    if (forceExId) { activeExId = forceExId; activeHold = true; }
     const r = getActiveExercise();
     if (!r) return;
     activeExId = r.id;
@@ -126,6 +147,15 @@
       tray.reps = typeof lastSet?.reps === "number" ? lastSet.reps : (parseTargetReps(r.reps) || 12);
       tray.feel = "적당";
     }
+  }
+
+  // 오늘 대화에서 가장 최근에 정해진 종목으로 상단 패널을 맞춘다.
+  function syncFromChat() {
+    const f = G.focusFromDisplay(S.display, S.catalog);
+    const extraDay = S.todaySession && !G.isWeight(S.todaySession);
+    if (f && !(extraDay && f.weak)) { activeExId = f.id; activeHold = f.hold; }
+    else if (extraDay) activeExId = null;   // 유산소 날은 머신을 고르기 전까지 비워 둔다
+    syncActiveExercise();
   }
 
   function parseTargetReps(reps) {
@@ -382,7 +412,7 @@
     }
 
     // 상태 3: 완료됨 또는 유산소 세션
-    if (t.finished || !weightNow) {
+    if (!liftingNow()) {
       const isCardio = t.type === "유산소";
       const min = G.cardioMin(t);
       const lifts = G.liftCount(t);
@@ -402,13 +432,14 @@
             el("span", {}, summaryTxt)),
           el("div", { class: "hud-btns" },
             weightNow ? el("button", { class: "hud-list-btn", type: "button", onclick: openRoutineDrawer }, "운동 목록") : null,
+            !weightNow ? el("button", { class: "hud-list-btn", type: "button", onclick: openRoutineDrawer }, "+ 머신") : null,
             !weightNow ? el("button", { class: "hud-start-btn", type: "button", onclick: () => send(`${S.nextType}루틴 시작할게`) }, `${S.nextType} 시작`) : null)));
       if (!weightNow && lifts) hud.append(el("div", { class: "hud-parts" }, parts.map((p) => el("span", {}, p))));
       return;
     }
 
     // 상태 2: 웨이트 운동 중 (다크 컨트롤 덱)
-    const plan = S.routines[t.type] || [];
+    const plan = weightNow ? S.routines[t.type] || [] : [];
     const doneCnt = plan.filter((r) => (t.exercises.find((e) => e.id === r.id)?.sets.length || 0) >= r.sets).length;
     const r = getActiveExercise();
     const exRec = r ? t.exercises.find((e) => e.id === r.id) : null;
@@ -435,12 +466,12 @@
       el("div", { class: "hud-row" },
         el("div", { class: "hud-left" },
           el("span", { class: "hud-dot active" }),
-          el("b", {}, `${t.type}루틴 진행 중`),
-          el("span", {}, `${G.setCount(t)}세트 · ${G.num(G.volume(t))}kg`)),
+          el("b", {}, weightNow ? `${t.type}루틴 진행 중` : `${t.type === "유산소" ? "유산소" : "오늘"} + 머신`),
+          el("span", {}, `${!weightNow && G.cardioMin(t) ? `${G.cardioMin(t)}분 · ` : ""}${G.setCount(t)}세트 · ${G.num(G.volume(t))}kg`)),
         el("div", { class: "hud-btns" },
-          el("button", { class: "hud-list-btn", type: "button", onclick: openRoutineDrawer }, `운동 목록 (${doneCnt}/${plan.length})`),
+          el("button", { class: "hud-list-btn", type: "button", onclick: openRoutineDrawer }, weightNow ? `운동 목록 (${doneCnt}/${plan.length})` : "머신 목록"),
           el("button", { class: "hud-ghost-btn", type: "button", onclick: () => send("끝!") }, "마무리"))),
-      bars,
+      ...(plan.length ? [bars] : []),
       r ? el("div", { class: "hud-card" },
         el("button", { class: "hud-ex-btn", type: "button", onclick: () => openSheet(r) },
           el("div", { class: "hud-ex-title" },
@@ -485,7 +516,7 @@
   function renderSetTray() {
     const box = $("#setTray");
     const t = S?.todaySession;
-    const inSession = t && G.isWeight(t) && !t.finished;
+    const inSession = liftingNow();
     const r = getActiveExercise();
 
     if (!inSession || !r || !tray.open) {
@@ -528,7 +559,7 @@
   function renderQuick() {
     const qBox = $("#quick");
     const t = S?.todaySession;
-    const inSession = t && G.isWeight(t) && !t.finished;
+    const inSession = liftingNow();
     const r = getActiveExercise();
 
     if (inSession && r) {
@@ -544,7 +575,7 @@
             renderQuick();
           },
         }, tray.open ? `✓ ${nextSet}세트 첨부 중` : `+ ${nextSet}세트 · ${tray.kg}kg×${tray.reps}`),
-        el("button", { type: "button", onclick: () => send("다음 종목 뭐 할까?") }, "다음 종목"),
+        el("button", { type: "button", onclick: () => (G.isWeight(t) ? send("다음 종목 뭐 할까?") : openRoutineDrawer()) }, G.isWeight(t) ? "다음 종목" : "다른 머신"),
         el("button", { type: "button", onclick: () => send("어깨가 조금 불편해") }, "어깨 불편"),
         el("button", { type: "button", onclick: () => send("끝!") }, "끝!"),
       );
@@ -642,7 +673,7 @@
     if (!opts.skipTray && tray.open) {
       const r = getActiveExercise();
       const t = S?.todaySession;
-      if (r && t && G.isWeight(t) && !t.finished) {
+      if (r && liftingNow()) {
         const doneSets = t.exercises.find((e) => e.id === r.id)?.sets.length || 0;
         const setStr = `${r.ko} ${doneSets + 1}세트 ${tray.kg}kg ${tray.reps}회 (${tray.feel})`;
         text = userNote ? `${setStr} · ${userNote}` : setStr;
@@ -657,6 +688,17 @@
 
     if (sentSet) {
       tray.open = false;
+      renderSetTray();
+      renderQuick();
+    }
+
+    // 종목을 말하면 답을 기다리지 않고 패널부터 넘긴다
+    const said = G.focusFromUser(text, S.catalog);
+    if (said) reopened = true;
+    if (/끝|마무리/.test(text)) reopened = false;
+    if (said && S.todaySession) {
+      syncActiveExercise(said.id);
+      renderCoachHud();
       renderSetTray();
       renderQuick();
     }
@@ -678,7 +720,7 @@
       const fresh = await api("/api/state");
       S = fresh;
       if (["A", "B"].includes(S.todaySession?.type)) routineTabType = S.todaySession.type;
-      syncActiveExercise();
+      syncFromChat();
       if (sentSet) startRestTimer(PREFS.restSec);
       render();
     } catch (err) {
@@ -732,47 +774,59 @@
   }, 120));
 
   // ---------- 오늘 운동 목록 드로어 ----------
+  function drawerRow(r, badge) {
+    const n = setsDone(r.id);
+    const isDone = n >= r.sets;
+    const isNow = liftingNow() && activeExId === r.id && !isDone;
+    return el("div", { class: `dr-item${isDone ? " done" : isNow ? " now" : ""}` },
+      el("button", {
+        type: "button",
+        style: "border:0;background:none;padding:0;display:flex;align-items:center;gap:9px;flex:1;min-width:0;text-align:left",
+        onclick: () => {
+          $("#routineDrawer").close();
+          syncActiveExercise(r.id);
+          renderCoachHud();
+          renderSetTray();
+          renderQuick();
+          send(`${r.ko} 할게`, { skipTray: true });
+        },
+      },
+        el("span", { class: "dr-badge" }, isDone ? "✓" : badge),
+        el("div", { style: "min-width:0" },
+          el("div", { class: "dr-name" }, r.ko),
+          el("div", { class: "dr-sub" }, `${r.kg}kg × ${r.reps}회 × ${r.sets}세트`))),
+      el("div", { style: "display:flex;align-items:center;gap:8px;flex:none" },
+        el("span", { class: "dr-prog" }, `${n}/${r.sets}`),
+        el("button", {
+          type: "button",
+          class: "icon-circle",
+          style: "width:28px;height:28px;font-size:0.75rem;font-weight:800",
+          "aria-label": `${r.ko} 자세 보기`,
+          onclick: () => { $("#routineDrawer").close(); openSheet(r); },
+        }, "ⓘ")));
+  }
+
   function openRoutineDrawer() {
     const t = S?.todaySession;
-    const type = t && G.isWeight(t) ? t.type : S.nextType;
-    const plan = S.routines[type] || [];
-    const doneCnt = plan.filter((r) => (t?.exercises.find((e) => e.id === r.id)?.sets.length || 0) >= r.sets).length;
+    const extraDay = t && !G.isWeight(t);           // 유산소 날·기타 날: 루틴 없이 머신만 고른다
+    const type = t && !extraDay ? t.type : S.nextType;
+    const plan = extraDay ? [] : S.routines[type] || [];
+    const doneCnt = plan.filter((r) => setsDone(r.id) >= r.sets).length;
+
+    const seen = new Set(plan.map((r) => r.id));
+    const pick = (ids) => ids.filter((id) => !seen.has(id) && seen.add(id)).map(exItem).filter(Boolean);
+    const groups = extraDay
+      ? [["A루틴 종목", pick(S.routines.A.map((r) => r.id))], ["B루틴 종목", pick(S.routines.B.map((r) => r.id))]]
+      : [["다른 루틴 종목", pick([...S.routines.A, ...S.routines.B].map((r) => r.id))]];
+    groups.push(["그 밖의 종목", pick(S.catalog.map((c) => c.id).filter((id) => id !== "plank"))]);
 
     $("#drawerBody").replaceChildren(
       el("div", { class: "dr-head" },
-        el("h2", {}, `${type}루틴 운동 목록 (${doneCnt}/${plan.length})`),
+        el("h2", {}, extraDay ? "머신 고르기" : `${type}루틴 운동 목록 (${doneCnt}/${plan.length})`),
         el("p", {}, "종목을 누르면 현재 운동으로 바로 전환되고, 우측 ⓘ로 자세를 볼 수 있어요.")),
-      el("div", {}, plan.map((r, idx) => {
-        const n = t?.exercises.find((e) => e.id === r.id)?.sets.length || 0;
-        const isDone = n >= r.sets;
-        const isNow = activeExId === r.id && !isDone;
-        return el("div", { class: `dr-item${isDone ? " done" : isNow ? " now" : ""}` },
-          el("button", {
-            type: "button",
-            style: "border:0;background:none;padding:0;display:flex;align-items:center;gap:9px;flex:1;min-width:0;text-align:left",
-            onclick: () => {
-              $("#routineDrawer").close();
-              syncActiveExercise(r.id);
-              renderCoachHud();
-              renderSetTray();
-              renderQuick();
-              send(`${r.ko} 할게`, { skipTray: true });
-            },
-          },
-            el("span", { class: "dr-badge" }, isDone ? "✓" : idx + 1),
-            el("div", { style: "min-width:0" },
-              el("div", { class: "dr-name" }, r.ko),
-              el("div", { class: "dr-sub" }, `${r.kg}kg × ${r.reps}회 × ${r.sets}세트`))),
-          el("div", { style: "display:flex;align-items:center;gap:8px;flex:none" },
-            el("span", { class: "dr-prog" }, `${n}/${r.sets}`),
-            el("button", {
-              type: "button",
-              class: "icon-circle",
-              style: "width:28px;height:28px;font-size:0.75rem;font-weight:800",
-              "aria-label": `${r.ko} 자세 보기`,
-              onclick: () => { $("#routineDrawer").close(); openSheet(r); },
-            }, "ⓘ")));
-      })),
+      el("div", {}, plan.map((r, idx) => drawerRow(r, idx + 1))),
+      ...groups.filter(([, list]) => list.length).map(([name, list]) =>
+        el("div", {}, el("div", { class: "dr-group" }, name), list.map((r) => drawerRow(r, "·")))),
     );
     $("#routineDrawer").showModal();
   }
