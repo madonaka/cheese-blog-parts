@@ -50,6 +50,7 @@ function goBack() {
     if (RM === "listen" && LS.phase !== "idle") { stopLines(); LS.phase = LS.result ? "idle" : LS.item ? "ready" : "idle"; if (LS.result) { LS.item = null; LS.result = null; } renderRead(); return true; }
     if (RM === "read" && R.phase !== "idle" && R.phase !== "ready") { clearInterval(R.timer); stopSpeak(); R.phase = R.result ? "idle" : R.reading ? "ready" : "idle"; if (R.result) { R.reading = null; R.result = null; } renderRead(); return true; }
   }
+  if (v === "weak" && VS.phase === "bq" && BQ) { bqClose(); return true; }
   if (v === "weak" && VS.phase !== "hub") {
     rvLeave();
     if (VS.phase === "quiz" && Object.keys(VS.res || {}).length && !confirm("지금까지 푼 단어는 저장하지 않고 나갈까요?")) return true;
@@ -58,6 +59,7 @@ function goBack() {
     stopSpeak(); VS = { phase: "hub" }; renderWeak(); return true;
   }
   if (v === "course") {
+    if (BQ?.where === "course") { bqBack(); return true; }
     if (CT) { closeContrast(); return true; }
     if (CR?.study && !COURSE_AWAY) { closeStudy(); return true; }
     if (CR && !COURSE_AWAY) { stopLecture(); stopSpeak(); stopLines(); COURSE_AWAY = true; renderCourse(); return true; }
@@ -136,6 +138,27 @@ function headersFor() {
   }
   return h;
 }
+// 일본어 읽는 법 장부: 서버가 보낸 자료에 글과 읽기가 짝으로 있으면 적어 두었다가, 소리를 만들 때 함께 보냄(白髪 → しらが)
+const JA_READS = new Map();
+const JA_READ_PAIRS = [["ja", "reading"], ["en", "reading"], ["w", "r"], ["word", "reading"], ["text", "reading"], ["better", "reading"], ["model_ja", "model_reading"], ["model", "model_reading"], ["ex_ja", "ex_reading"], ["right", "right_reading"], ["fix", "fix_reading"]];
+function noteReads(o, depth = 0) {
+  if (LANG !== "ja" || !o || typeof o !== "object" || depth > 12) return;
+  if (Array.isArray(o)) { for (const x of o) noteReads(x, depth + 1); return; }
+  for (const [a, b] of JA_READ_PAIRS) {
+    const t = typeof o[a] === "string" ? o[a].trim() : "", r = typeof o[b] === "string" ? o[b].trim() : "";
+    if (!t || !r || !/[一-龥々]/.test(t) || !/^[ぁ-んァ-ヶー\s。、．，.,！？!?「」『』（）()・…~〜～]+$/.test(r)) continue;
+    JA_READS.delete(t); JA_READS.set(t, r);
+    if (JA_READS.size > 6000) JA_READS.delete(JA_READS.keys().next().value);
+  }
+  for (const k in o) if (o[k] && typeof o[k] === "object") noteReads(o[k], depth + 1);
+}
+// 회화: 상대 말과 함께 온 읽는 법을 문장마다 나눠 둠(소리는 문장 단위로 만듦)
+const JA_HINTS = new Map();
+function noteReplyYomi(text, yomi) {
+  if (LANG !== "ja" || !Array.isArray(yomi)) return;
+  for (const s of splitSents(text)) JA_HINTS.set(s, yomi.filter((x) => x?.w && s.includes(x.w)));
+  while (JA_HINTS.size > 300) JA_HINTS.delete(JA_HINTS.keys().next().value);
+}
 async function api(path, opts = {}) {
   const res = await fetch(API_BASE + path, { ...opts, headers: headersFor() });
   if (res.status === 401) {
@@ -145,6 +168,7 @@ async function api(path, opts = {}) {
   }
   const data = await res.json().catch(() => ({ error: "서버 응답을 읽지 못했습니다." }));
   if (!res.ok) throw new Error(data.error || `오류 ${res.status}`);
+  noteReads(data);
   return data;
 }
 
@@ -169,7 +193,7 @@ async function streamApi(path, body, onReply) {
       buf = buf.slice(i + 1);
       if (!line) continue;
       const msg = JSON.parse(line);
-      if (msg.type === "reply") onReply?.(msg.reply_ja);
+      if (msg.type === "reply") { noteReplyYomi(msg.reply_ja, msg.yomi); onReply?.(msg.reply_ja); }
       else if (msg.type === "error") throw new Error(msg.error);
       else if (msg.type === "done") done = msg;
     }
@@ -795,9 +819,11 @@ function listenVoiceSig() {
   return LANG === "en" ? `${ttsAccents().join("-")}_${v}` : v;
 }
 const useGoogleTts = () => ttsEngine() !== "browser" && !TTS_BROKEN;
+// 일본어는 읽는 법을 함께 보내기 시작하면서 v5(예전에 잘못 읽은 소리를 버림). 영어는 그대로 v4
+const TTS_CACHE = LANG === "ja" ? "talk-tts-v5" : "talk-tts-v4";
 const GTTS = { el: null, gen: 0, mem: new Map(), inflight: new Map() };
 // 목소리를 바꾸며 캐시 이름을 올렸으니 예전 캐시는 지움(폰 저장 공간)
-if ("caches" in window) ["talk-tts-v1", "talk-tts-v2", "talk-tts-v3"].forEach((n) => caches.delete(n).catch(() => {}));
+if ("caches" in window) ["talk-tts-v1", "talk-tts-v2", "talk-tts-v3", ...(LANG === "ja" ? ["talk-tts-v4"] : [])].forEach((n) => caches.delete(n).catch(() => {}));
 
 function ttsHash(s) {
   let h = 2166136261;
@@ -835,23 +861,24 @@ function fetchTtsUrl(text, voice = ttsVoice(), ttsLang = "") {
   if (!clean) return Promise.reject(new Error("empty"));
   const effLang = ttsLang || LANG;
   const vKey = effLang === "ko" ? (voice === "m" ? "m" : "f") : resolveTtsVoice(clean, voice);
-  const h = ttsHash(clean);
+  const reading = effLang === "ja" ? JA_READS.get(clean) || "" : "";
+  const h = ttsHash(clean) + (reading ? "." + ttsHash(reading) : "");
   const ck = `${effLang}:${vKey}:${h}:${clean.length}`;
   if (GTTS.mem.has(ck)) return Promise.resolve(GTTS.mem.get(ck));
   if (GTTS.inflight.has(ck)) return GTTS.inflight.get(ck);
   const cachePath = `/talk-tts/${effLang}/${vKey}/${h}-${clean.length}`;
   const p = (async () => {
     try {
-      const cache = "caches" in window ? await caches.open("talk-tts-v4").catch(() => null) : null;
+      const cache = "caches" in window ? await caches.open(TTS_CACHE).catch(() => null) : null;
       const hit = cache && (await cache.match(cachePath));
       if (hit) {
         const blob = await hit.blob();
         return gttsRemember(ck, URL.createObjectURL(blob));
       }
-      const r = await api("/api/tts/speak", { method: "POST", body: JSON.stringify({ text: clean, voice: vKey, ...(ttsLang ? { ttsLang } : {}) }) });
+      const r = await api("/api/tts/speak", { method: "POST", body: JSON.stringify({ text: clean, voice: vKey, ...(ttsLang ? { ttsLang } : {}), ...(reading ? { reading } : effLang === "ja" && JA_HINTS.has(clean) ? { hints: JA_HINTS.get(clean) } : {}) }) });
       const blob = b64Blob(r.mp3);
       if (S?.tts && r.used != null) S.tts.used = r.used;
-      cache?.put(cachePath, new Response(blob, { headers: { "content-type": "audio/mpeg" } })).catch(() => {});
+      if (!r.guess) cache?.put(cachePath, new Response(blob, { headers: { "content-type": "audio/mpeg" } })).catch(() => {});
       return gttsRemember(ck, URL.createObjectURL(blob));
     } catch (e) {
       const msg = String(e?.message || "");
@@ -869,6 +896,18 @@ function fetchTtsUrl(text, voice = ttsVoice(), ttsLang = "") {
   })();
   GTTS.inflight.set(ck, p);
   return p;
+}
+
+// 곧 누를 소리를 미리 받아 둠(누른 뒤에 서버에서 만들면 1초 넘게 늦음). 한 번에 하나씩만 받고, 새로 부르면 남은 줄은 버리고 바꿈.
+// 여기서 받은 소리는 speak() 가 같은 글 · 같은 목소리일 때 그대로 씀. 미리 받기가 실패하면 조용히 멈추고, 누를 때 다시 받음
+const WARM = { q: [], busy: false };
+async function warmTts(texts) {
+  WARM.q = [...new Set((texts || []).map((t) => String(t || "").trim()).filter(Boolean))];
+  if (WARM.busy) return;
+  WARM.busy = true;
+  try {
+    while (WARM.q.length && useGoogleTts()) await fetchTtsUrl(WARM.q.shift());
+  } catch { WARM.q = []; } finally { WARM.busy = false; }
 }
 
 let speakingBtn = null;
@@ -919,7 +958,9 @@ function gttsPlayUrl(url, { rate, slow = false, noNoise = false, onEnd, onErr, g
 function speakBrowser(text, { slow = false, rate = 0, noNoise = false, btn = null, ttsLang = "", onEnd = null } = {}) {
   if (!("speechSynthesis" in window) || !text) { onEnd?.(); return; }
   try { speechSynthesis.cancel(); } catch {}
-  const u = new SpeechSynthesisUtterance(text);
+  // 기기 음성은 읽는 법을 받지 못하므로, 낱말 하나면 아는 읽기로 바꿔 읽힘
+  const rd = LANG === "ja" && ttsLang !== "ko" && !/[ぁ-ん]/.test(text) ? JA_READS.get(String(text).trim()) : "";
+  const u = new SpeechSynthesisUtterance(rd || text);
   const isKo = ttsLang === "ko";
   const forced = rate > 0 ? Math.max(0.65, Math.min(1.6, rate)) : 0;
   if (isKo) {
@@ -3717,6 +3758,7 @@ function renderCourse() {
   syncCourseChrome();
   const root = $("#view-course");
   holdScroll(root, CR && S.course && CR.key === S.course.key ? `day-${CR.step}-${CR.i}-${CR.blitz?.i ?? ""}-${CR.blitz?.done ? "d" : ""}-${CR.graded ? "g" : ""}` : PL ? `pl-${PL.i}` : PICK ? "pick" : CLIST ? "course-list" : "course-main");
+  if (BQ?.where === "course") return renderBq(root);
   if (CT) return renderContrast(root);
   if (CR && S.course && CR.key === S.course.key && S.course.v === 2 && !COURSE_AWAY) return renderDay(root);
   if (PL) { renderPlacement(root); root.prepend(backBar(PL.check ? "4주 진단" : "진단 시험", goBack)); return; }
@@ -3782,6 +3824,7 @@ function renderCourse() {
           el("span", { class: "ico" }, next.test ? "📝" : "▶"),
           el("div", {}, el("b", {}, `${next.n}회차 ${next.test ? "주간 시험" : "시작"}`), el("span", {}, `${next.theme_ko} · ${next.pattern}`))),
     el("button", { class: "secondary", style: "width:100%;margin-bottom:10px", onclick: () => { CLIST = true; renderCourse(); root.scrollTop = 0; } }, "📋 회차별 문형 목록 · 복습과 미리 공부"),
+    bqEntry(),
     contrastEntry(co),
     canDoCard(co.key, co),
     lastCheck ? el("div", { class: "card" }, el("div", { class: "note" }, `지난 진단 ${lastCheck.total}/60점${co.baseline != null ? ` · 처음 ${co.baseline}점에서 ${lastCheck.total - co.baseline >= 0 ? "+" : ""}${lastCheck.total - co.baseline}` : ""}`)) : null,
@@ -5102,6 +5145,8 @@ function renderDay(root) {
   put(root, head, dots, body);
   // 앞 단계 학습 중 원어민 Q&A를 백그라운드 미리 생성해 Q&A 진입 대기 0초
   if (!p.test && ["prep", "pattern", "drills", "trans", "toeic"].includes(key)) prefetchCourseQa();
+  // 문형 수업을 하는 동안 다음 단계(패턴 연습) 첫 문장의 조각 소리를 받아 둠
+  if (!p.test && key === "lecture" && isEnFoundation() && p.lecture?.lesson) warmPattern(patternScreens(patternDeck()));
   ({ lecture: stepLecture, prep: stepPrep, pattern: stepPattern, drills: stepDrills, test: stepDrills, expr: stepCards, words: stepCards, trans: stepTrans, toeic: stepToeic, qa: stepQa, talk: stepTalk, review: stepCards, done: stepDone })[key](body, key);
 }
 
@@ -5986,6 +6031,22 @@ function patternDeck() {
   }
   return deck.slice(0, 6);
 }
+// 화면 차례: 문장마다 만들기 → 말하기. 조각으로 나눌 수 없는 짧은 문장은 말하기만
+function patternScreens(deck) {
+  const screens = [];
+  deck.forEach((d, k) => {
+    const parts = enPartsOf(d.ja);
+    const chunks = parts ? parts.map((x) => x.en) : splitEnChunks(d.ja);
+    const canBuild = chunks.length >= 2;
+    if (canBuild) screens.push({ kind: "build", k, d, parts, chunks });
+    screens.push({ kind: "say", k, d, built: canBuild });
+  });
+  return screens;
+}
+// 지금 화면부터 셋(만들기 → 말하기 → 다음 만들기)에서 날 소리를 누를 차례대로 미리 받음. 마지막 조각은 소리를 내지 않아서 뺌
+function warmPattern(screens, i = 0) {
+  warmTts(screens.slice(i, i + 3).flatMap((sc) => (sc.kind === "build" ? sc.chunks.slice(0, -1) : [sc.d.ja])));
+}
 function stepPattern(body) {
   clearTimeout(CR_LES_TIMER);
   const deck = patternDeck();
@@ -5998,16 +6059,9 @@ function stepPattern(body) {
   }
   const p = CR.pkg.pattern || { form: "", meaning_ko: "" };
   const L = CR.pkg.lecture?.lesson;
-  // 화면 차례: 문장마다 만들기 → 말하기. 조각으로 나눌 수 없는 짧은 문장은 말하기만
-  const screens = [];
-  deck.forEach((d, k) => {
-    const parts = enPartsOf(d.ja);
-    const chunks = parts ? parts.map((x) => x.en) : splitEnChunks(d.ja);
-    const canBuild = chunks.length >= 2;
-    if (canBuild) screens.push({ kind: "build", k, d, parts, chunks });
-    screens.push({ kind: "say", k, d, built: canBuild });
-  });
+  const screens = patternScreens(deck);
   const i = Math.max(0, Math.min(screens.length - 1, CR.i || 0));
+  warmPattern(screens, i);
   const sc = screens[i];
   const cur = sc.d;
   CR.patDone ||= {};
@@ -6067,7 +6121,8 @@ function stepPattern(body) {
               nextB.disabled = false;
               CR_LES_TIMER = setTimeout(() => { if (onHere()) go(i + 1); }, 900);
             } else {
-              speak(chunks[ci], { slow: true });
+              // 짧은 조각이라 느린 속도(0.8배)로 틀면 굼뜨게 들림(사용자 지적 12/24) → 설정한 말 속도 그대로
+              speak(chunks[ci], { noNoise: true });
               msg.textContent = "";
             }
             draw();
@@ -6505,6 +6560,206 @@ function weakRvLog(id, ok, grade = "", recheck = false) {
   if (recheck) body.recheck = true;
   api("/api/weak/update", { method: "POST", body: JSON.stringify(body) }).then((r) => { if (r?.weak) S.weak = r.weak; }).catch(() => {});
 }
+// ---------- 문형 빈칸(180, 영어만) ----------
+// 사용자 요청(12/24): 「한국어로 상황을 주고, 어떤 문형을 빈칸에 넣어야 문장이 성립하는지 반복 문제로. want / need to / have to 차이를 모르겠다」
+// 문제는 public/en-blanks.js 의 고정 문제(모델 호출 없음). 코스 화면에서 묶음을 풀고, 틀린 문제만 복습함에 들어가 1 · 3 · 7일 간격으로 다시 나옴.
+// 기록은 이 기기(localStorage bqLog_en)에만 남음. 묶음은 그 문형을 수업에서 배운 뒤에 열림(need). 다른 문형도 말이 통하는 문제(near)는 틀린 것으로 세지 않음
+let BQ = null; // 풀고 있는 판. where: course | weak
+const BQ_N = 8;               // 한 판 문제 수
+const BQ_GAPS = [1, 3, 7];    // 복습함 간격(일). 세 번 맞히면 복습함에서 나감
+const bqSets = () => (LANG === "en" ? window.EN_BLANKS || [] : []);
+const bqToday = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
+const bqPlus = (n) => new Date(Date.now() + 9 * 3600e3 + n * 864e5).toISOString().slice(0, 10);
+function bqLoad() { try { return JSON.parse(localStorage.getItem("bqLog_en") || "{}") || {}; } catch { return {}; } }
+function bqSave(log) { try { localStorage.setItem("bqLog_en", JSON.stringify(log)); } catch {} }
+function bqFind(id) {
+  const [sid, i] = String(id).split(":");
+  const set = bqSets().find((x) => x.id === sid), q = set?.qs[Number(i)];
+  return q ? { id, set, q } : null;
+}
+// 그 문형을 배운 수업(끝낸 것만). 없으면 0
+const bqLesson = (key) => (S?.course?.plan || []).find((p) => p && !p.test && String(p.pattern || "").includes(key) && S.course.done?.[p.n])?.n || 0;
+// 입문반은 배운 묶음만 엶. 입문반을 지난 반에서는 이미 배운 문형이라 모두 엶
+const bqOpen = (set) => set.open || (S?.course && S.course.key !== "intro") || (set.need || []).every((k) => bqLesson(k));
+// 복습함에 남은 문제: { due: 오늘 풀 것, later: 다음에 나올 것 }
+function bqReview() {
+  const today = bqToday(), due = [], later = [];
+  if (!bqSets().length) return { due, later };
+  for (const [id, r] of Object.entries(bqLoad())) if (r.due && bqFind(id)) (r.due <= today ? due : later).push(id);
+  return { due, later };
+}
+// 푼 결과 적기. ok = 틀리지 않았나(말이 통하는 답도 포함), right = 딱 맞게 골랐나(아니면 다음 판에 먼저 나옴)
+function bqMark(id, ok, right) {
+  const log = bqLoad(), r = (log[id] ||= { n: 0 }), today = bqToday();
+  r.n = (r.n || 0) + 1; r.at = today; r.ok = right;
+  if (!ok) { r.box = 0; r.due = bqPlus(BQ_GAPS[0]); r.miss = (r.miss || 0) + 1; }
+  else if (r.due && r.due <= today) {
+    r.box = (r.box || 0) + 1;
+    if (r.box >= BQ_GAPS.length) { delete r.due; delete r.box; } else r.due = bqPlus(BQ_GAPS[r.box]);
+  }
+  bqSave(log);
+}
+const bqShuffle = (a) => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const bqFull = (q) => { const o = q.o?.[q.a] || q.set.pats[q.a].f; return q.e.replace("___", o); };
+function bqRender() {
+  const root = $(BQ?.where === "weak" || currentView === "weak" ? "#view-weak" : "#view-course");
+  if (currentView === "weak") renderWeak(); else renderCourse();
+  root.scrollTop = 0;
+}
+function bqClose() {
+  stopSpeak();
+  const weak = BQ?.where === "weak";
+  BQ = null;
+  if (weak) { VS = { phase: "hub" }; renderWeak(); } else renderCourse();
+}
+// 코스: 묶음 고르기 → 견줘 보기 → 문제
+function bqOpenList(setId = "") { stopSpeak(); BQ = { where: "course", page: setId ? "sheet" : "list", set: setId, one: !!setId }; bqRender(); }
+function bqStart(ids, set = "") {
+  stopSpeak();
+  BQ = { ...BQ, page: "quiz", set, order: ids, at: 0, first: {}, again: {}, pick: null, hint: false, logged: false };
+  bqWarm();
+  bqRender();
+}
+// 한 판: 틀렸던 문제 → 안 풀어 본 문제 → 오래된 문제 차례로 고르고, 나오는 차례는 섞음
+function bqStartSet(set) {
+  const log = bqLoad();
+  const rank = (id) => { const r = log[id]; return !r ? 1 : r.ok === false ? 0 : 2; };
+  const ids = bqShuffle(set.qs.map((_, i) => `${set.id}:${i}`)).sort((a, b) => rank(a) - rank(b) || String(log[a]?.at || "").localeCompare(String(log[b]?.at || "")));
+  bqStart(bqShuffle(ids.slice(0, BQ_N)), set.id);
+}
+function bqStartReview() {
+  const { due } = bqReview();
+  if (!due.length) return;
+  VS = { phase: "bq" };
+  BQ = { where: "weak" };
+  bqStart(bqShuffle(due).slice(0, 12));
+}
+const bqWarm = () => warmTts(BQ.order.slice(BQ.at, BQ.at + 2).map((id) => { const x = bqFind(id); return bqFull({ ...x.q, set: x.set }); }));
+// 코스 첫 화면의 들어가는 곳
+function bqEntry() {
+  if (!bqSets().length) return null;
+  return el("button", { type: "button", class: "secondary bq-entry", onclick: () => bqOpenList() }, "🧩 문형 빈칸 문제 · 상황에 맞는 문형 고르기");
+}
+// 수업을 마친 화면: 그날 문형이 들어 있는 묶음
+function bqDayEntry(pattern) {
+  const p = String(pattern || "");
+  const set = p && bqSets().find((x) => bqOpen(x) && x.pats.some((y) => p.includes(y.less)));
+  if (!set) return null;
+  return el("button", { type: "button", class: "secondary bq-entry", onclick: () => { CR = null; saveCR(); bqOpenList(set.id); } }, `🧩 오늘 문형 빈칸 문제 · ${set.title}`);
+}
+// 복습함: 틀린 문제만
+function bqReviewRow() {
+  const { due, later } = bqReview();
+  if (due.length) return el("button", { type: "button", class: "secondary bq-entry", onclick: bqStartReview }, `🧩 틀린 문형 빈칸 ${due.length}문제 다시 풀기 ▶`);
+  return later.length ? el("div", { class: "note bq-later" }, `🧩 틀린 문형 빈칸 ${later.length}문제는 복습할 날에 여기에 나와요.`) : null;
+}
+const bqTag = (set, i, text = "") => el("span", { class: "ct-tag " + CT_COLORS[i % CT_COLORS.length], lang: "en" }, text || set.pats[i].f);
+function renderBq(root) {
+  if (BQ.page === "list") return bqList(root);
+  if (BQ.page === "sheet") return bqSheet(root);
+  if (BQ.page === "done") return bqDone(root);
+  return bqQuiz(root);
+}
+function bqList(root) {
+  const log = bqLoad();
+  const open = bqSets().filter(bqOpen), locked = bqSets().filter((x) => !bqOpen(x));
+  put(root, backBar("문형 빈칸 문제", bqClose),
+    el("div", { class: "note bq-lead" }, "상황을 읽고 빈칸에 맞는 문형을 골라요. 틀린 문제는 복습함에서 다시 나와요."),
+    el("div", { class: "pl-list" }, open.map((x) => {
+      const ok = x.qs.filter((_, i) => log[`${x.id}:${i}`]?.ok).length;
+      return el("button", { type: "button", class: "pl-row", onclick: () => { BQ.page = "sheet"; BQ.set = x.id; bqRender(); } },
+        el("span", { class: "rm-no" }, ok === x.qs.length ? "✓" : "🧩"),
+        el("div", { class: "rm-body" }, el("b", { lang: "en" }, x.title), el("span", {}, x.sub)),
+        el("span", { class: "pl-act" }, `${ok}/${x.qs.length}`));
+    })),
+    locked.length ? [el("div", { class: "h" }, "수업에서 배우면 열려요"),
+      el("div", { class: "pl-list" }, locked.map((x) => el("div", { class: "pl-row bq-lock" }, el("span", { class: "rm-no" }, "🔒"),
+        el("div", { class: "rm-body" }, el("b", { lang: "en" }, x.title), el("span", {}, x.sub)))))] : null);
+}
+function bqSheet(root) {
+  const set = bqSets().find((x) => x.id === BQ.set);
+  const n = Math.min(BQ_N, set.qs.length);
+  const start = () => el("button", { type: "button", class: "primary", style: "width:100%;margin-bottom:10px", onclick: () => bqStartSet(set) }, `문제 풀기 ▶ (${n}문제)`);
+  put(root, backBar(set.title, bqBack),
+    el("div", { class: "card ct-axis" }, el("b", {}, "이렇게 골라요"), el("div", {}, set.axis)),
+    start(),
+    set.pats.map((p, i) => {
+      const k = set.qs.findIndex((q) => q.a === i), q = set.qs[k];
+      return el("div", { class: "card ct-pat " + CT_COLORS[i % CT_COLORS.length] },
+        el("div", { class: "ct-pat-top" }, el("b", { lang: "en" }, p.f), el("span", {}, p.ko)),
+        el("div", { class: "ct-core" }, p.core),
+        q ? el("div", { class: "ct-ex" }, ctSay(bqFull({ ...q, set })), el("div", { class: "note" }, q.k)) : null);
+    }));
+}
+function bqBack() {
+  stopSpeak();
+  if (BQ.page === "sheet" && !BQ.one) { BQ.page = "list"; return bqRender(); }
+  if (BQ.where === "course" && BQ.page !== "list" && BQ.page !== "sheet") { BQ.page = "sheet"; return bqRender(); }
+  bqClose();
+}
+function bqNext() {
+  stopSpeak();
+  BQ.at++; BQ.pick = null; BQ.hint = false;
+  if (BQ.at >= BQ.order.length) BQ.page = "done"; else bqWarm();
+  bqRender();
+}
+function bqQuiz(root) {
+  const id = BQ.order[BQ.at], { set, q } = bqFind(id);
+  const opt = (i) => q.o?.[i] || set.pats[i].f;
+  const [pre, post] = q.e.split("___");
+  const picked = BQ.pick != null, near = picked && (q.near || []).includes(BQ.pick), ok = picked && BQ.pick === q.a;
+  const top = [backBar(`${BQ.where === "weak" ? "틀린 문형 빈칸" : "문형 빈칸 문제"} · ${BQ.at + 1} / ${BQ.order.length}`, bqBack),
+    el("div", { class: "card ct-sit" }, el("div", { class: "id-sub" }, "상황"), el("div", { class: "ct-sit-t" }, q.s)),
+    el("div", { class: "card bq-sent", lang: "en" }, pre, el("span", { class: "bq-gap" + (picked ? " on" : "") }, picked ? opt(q.a) : " "), post,
+      picked || BQ.hint ? el("div", { class: "note bq-ko", lang: "ko" }, q.k) : null)];
+  if (!picked) {
+    return put(root, ...top,
+      el("div", { class: "ct-choices" }, set.pats.map((p, i) => el("button", { type: "button", class: "ct-choice " + CT_COLORS[i % CT_COLORS.length], onclick: () => {
+        BQ.pick = i;
+        const right = i === q.a, pass = right || (q.near || []).includes(i);
+        if (!(id in BQ.first)) { BQ.first[id] = right ? "ok" : pass ? "near" : "bad"; bqMark(id, pass, right); }
+        // 딱 맞게 고르지 못한 문제는 이 판 끝에 한 번 더
+        if (!right && !BQ.again[id]) { BQ.again[id] = true; BQ.order.push(id); }
+        if (right) passFx({ vol: 0.08 });
+        bqRender();
+        speak(bqFull({ ...q, set }));
+      } }, el("b", { lang: "en" }, opt(i)), el("span", {}, p.ko)))),
+      BQ.hint ? null : el("button", { type: "button", class: "spkc-foot-link", onclick: () => { BQ.hint = true; bqRender(); } }, "한국어 문장 보기"));
+  }
+  const mine = set.pats[BQ.pick], ans = set.pats[q.a];
+  put(root, ...top,
+    el("div", { class: "card ct-fb " + (ok ? "good" : near ? "near" : "bad") },
+      el("div", { class: "ct-fb-v" }, ok ? "⭕ 맞아요" : near ? "🔺 그렇게 말해도 통해요. 여기에는 이 문형이 더 잘 맞아요" : "❌ 여기에는 다른 문형이 들어가요"),
+      el("div", { class: "ct-fb-ans" }, bqTag(set, q.a, opt(q.a)), el("span", {}, ans.ko)),
+      el("div", { class: "ct-line" }, el("i", {}, "까닭"), el("span", {}, q.w)),
+      ok ? null : el("div", { class: "ct-line" }, el("i", {}, "고른 것"), el("span", {}, bqTag(set, BQ.pick, opt(BQ.pick)), ` ${mine.ko} · ${mine.core}`)),
+      ctSay(bqFull({ ...q, set }), "big")),
+    el("button", { type: "button", class: "primary", style: "width:100%", onclick: bqNext }, BQ.at + 1 >= BQ.order.length ? "결과 보기 ▶" : "다음 ▶"));
+}
+function bqDone(root) {
+  const firsts = Object.entries(BQ.first);
+  const right = firsts.filter(([, v]) => v === "ok").length, near = firsts.filter(([, v]) => v === "near").length;
+  const bad = firsts.filter(([, v]) => v === "bad").map(([id]) => bqFind(id));
+  // 틀린 문형은 문형 장부에도 적어 수업 마무리와 복습함에 먼저 나오게 함. 고르기로 맞힌 것은 말할 줄 안다는 뜻이 아니라서 맞힌 기록은 보내지 않음
+  if (!BQ.logged) {
+    BQ.logged = true;
+    if (BQ.where === "course") patLog([...new Set(bad.map((x) => bqLesson(x.set.pats[x.q.a].less)).filter(Boolean))].map((d) => ({ d, ok: false, ja: "" })));
+  }
+  const set = bqSets().find((x) => x.id === BQ.set);
+  const left = bqReview().due.length;
+  put(root, backBar("결과", BQ.where === "weak" ? bqClose : bqBack),
+    el("div", { class: "card", style: "text-align:center" }, el("div", { class: "big" }, `${firsts.length}문제 중 ${right}개를 바로 맞혔어요`),
+      near ? el("div", { class: "note" }, `말은 통하지만 덜 맞는 답 ${near}개는 틀린 것으로 세지 않았어요.`) : null,
+      bad.length ? el("div", { class: "note" }, `틀린 ${bad.length}문제는 내일 복습함에 나와요.`) : null),
+    bad.length ? el("div", { class: "card ct-same" }, el("b", {}, "틀린 문제"),
+      bad.map((x) => el("div", { class: "ct-same-row" }, bqTag(x.set, x.q.a, x.q.o?.[x.q.a]), ctSay(bqFull({ ...x.q, set: x.set })), el("div", { class: "note" }, x.q.k), el("div", { class: "ct-gist" }, x.q.w)))) : null,
+    BQ.where === "weak"
+      ? [left ? el("button", { type: "button", class: "primary", style: "width:100%", onclick: bqStartReview }, `이어서 풀기 ▶ (${left}문제)`) : null,
+        el("button", { type: "button", class: "secondary", style: "width:100%;margin-top:8px", onclick: bqClose }, "복습함으로")]
+      : [el("button", { type: "button", class: "primary", style: "width:100%", onclick: () => bqStartSet(set) }, "한 판 더 풀기 ▶"),
+        el("button", { type: "button", class: "secondary", style: "width:100%;margin-top:8px", onclick: () => { stopSpeak(); BQ = { where: "course", page: "list" }; bqRender(); } }, "다른 문형 고르기")]);
+}
+
 // ---------- 문형 구분하기(163) ----------
 // 사용자 지적(12/13): 1주차 문형 넷이 한국어 뜻으로는 거의 같아 보여서 「어떤 때 이 문형을 쓰는지」 모르겠다.
 // 한 주의 문형을 ① 한눈에 보기(가르는 물음 · 문형별 핵심과 쓰는 때 · 같은 이야기를 문형만 바꿔 말하기) ② 골라 보기(상황 → 어느 문형? → 왜 → 그 문장 말하기)로 견줌.
@@ -8843,6 +9098,7 @@ async function stepDone(body) {
             sp,
             starBtn({ text: e.ja, reading: e.reading || "", meaning_ko: e.meaning_ko || "", kind: "vocab" }));
         })) : null),
+      bqDayEntry(S.course.plan[day - 1]?.pattern),
       el("button", { class: "secondary", style: "width:100%;margin-bottom:8px", onclick: () => openDaySummaryModal(donePkg, day) }, "📄 전체 요약 노트 펼쳐 보기"),
       el("button", { class: "primary", onclick: () => { CR = null; saveCR(); renderCourse(); } }, "코스로 돌아가기"));
     toast(`${day}회차 완료! +${score}`, "gold");
@@ -8939,9 +9195,9 @@ async function loadListenAudio(item) {
   if (LA.id === item.id && LA.sig === sig && LA.url) return true;
   if (LA.failed === loadKey) return false;
   if (LA.loading?.key === loadKey) return LA.loading.p;
-  const key = `/talk-audio/${LANG}/${sig}/${item.id}`;
+  const key = `/talk-audio/${LANG}/${sig}/${item.id}${LANG === "ja" ? "/y1" : ""}`; // y1: 읽는 법을 함께 보내 만든 소리
   const legacyKey = `/talk-audio/${LANG}/${item.id}`;
-  const isDefaultVoice = LANG === "en" ? sig === "us_f" : sig === "f";
+  const isDefaultVoice = LANG === "en" && sig === "us_f"; // 일본어의 예전 파일은 잘못 읽은 곳이 있을 수 있어 쓰지 않음
   const p = (async () => {
     try {
       let blob, marks, upgraded = false;
@@ -8959,7 +9215,7 @@ async function loadListenAudio(item) {
           seed: item.id,
         }) });
         blob = b64Blob(r.mp3); marks = await ensureListenByteMarks(blob, r.marks); if (S.tts) S.tts.used = r.used;
-        upgraded = true;
+        upgraded = !r.guess;
       }
       if (upgraded) cache?.put(key, new Response(blob, { headers: { "content-type": "audio/mpeg", "x-marks": encodeURIComponent(JSON.stringify(marks)) } })).catch(() => {});
       if (LA.url) URL.revokeObjectURL(LA.url);
@@ -10508,6 +10764,7 @@ async function rvKnown(ids, known, after, triaged = false) {
 }
 
 function renderReviewBox(root) {
+  if (VS.phase === "bq") { if (BQ?.where === "weak") return renderBq(root); VS = { phase: "hub" }; }
   if (VS.phase === "rv") return reviewRun(root);
   if (VS.phase === "rvDone") return reviewDone(root);
   if (VS.phase === "flash") return renderFlashcards(root);
@@ -10646,7 +10903,7 @@ function renderReviewBox(root) {
     moreB,
     !RV.needTriage && c.unseen >= 5 ? el("button", { type: "button", class: "spkc-foot-link", onclick: () => { VS = { phase: "triage", pick: {} }; renderWeak(); } }, "아는 말 한꺼번에 빼기") : null,
     RV.weakCount ? el("button", { type: "button", class: "spkc-foot-link", onclick: () => { VS = { phase: "weaklist" }; renderWeak(); } }, `틀린 문장 노트 ${RV.weakCount}`) : null);
-  put(root, hero, startB, flashB, newB, bankB, planRow, lvRow, pickRow, silentB, triageB, scopeRow, seg, rows, foot);
+  put(root, hero, startB, bqReviewRow(), flashB, newB, bankB, planRow, lvRow, pickRow, silentB, triageB, scopeRow, seg, rows, foot);
 }
 
 function rvRow(x) {
