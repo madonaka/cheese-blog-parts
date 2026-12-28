@@ -820,10 +820,10 @@ function listenVoiceSig() {
 }
 const useGoogleTts = () => ttsEngine() !== "browser" && !TTS_BROKEN;
 // 일본어는 읽는 법을 함께 보내기 시작하면서 v5(예전에 잘못 읽은 소리를 버림). 영어는 그대로 v4
-const TTS_CACHE = LANG === "ja" ? "talk-tts-v5" : "talk-tts-v4";
+const TTS_CACHE = LANG === "ja" ? "talk-tts-v6" : "talk-tts-v4";
 const GTTS = { el: null, gen: 0, mem: new Map(), inflight: new Map() };
 // 목소리를 바꾸며 캐시 이름을 올렸으니 예전 캐시는 지움(폰 저장 공간)
-if ("caches" in window) ["talk-tts-v1", "talk-tts-v2", "talk-tts-v3", ...(LANG === "ja" ? ["talk-tts-v4"] : [])].forEach((n) => caches.delete(n).catch(() => {}));
+if ("caches" in window) ["talk-tts-v1", "talk-tts-v2", "talk-tts-v3", ...(LANG === "ja" ? ["talk-tts-v4", "talk-tts-v5"] : [])].forEach((n) => caches.delete(n).catch(() => {}));
 
 function ttsHash(s) {
   let h = 2166136261;
@@ -9195,7 +9195,7 @@ async function loadListenAudio(item) {
   if (LA.id === item.id && LA.sig === sig && LA.url) return true;
   if (LA.failed === loadKey) return false;
   if (LA.loading?.key === loadKey) return LA.loading.p;
-  const key = `/talk-audio/${LANG}/${sig}/${item.id}${LANG === "ja" ? "/y1" : ""}`; // y1: 읽는 법을 함께 보내 만든 소리
+  const key = `/talk-audio/${LANG}/${sig}/${item.id}${LANG === "ja" ? "/y2" : ""}`; // y2: 읽는 법을 함께 보내 만든 소리
   const legacyKey = `/talk-audio/${LANG}/${item.id}`;
   const isDefaultVoice = LANG === "en" && sig === "us_f"; // 일본어의 예전 파일은 잘못 읽은 곳이 있을 수 있어 쓰지 않음
   const p = (async () => {
