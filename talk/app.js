@@ -1733,6 +1733,21 @@ function normEnTokens(s) {
   return x.replace(/[^a-z0-9 ]/g, " ").split(/\s+/).filter(Boolean).map((w) => EN_NUMS[w] || w);
 }
 
+// reading 이 정말 이 문장(target)의 읽기인가(183). 회화 「다시 말하기」는 natural(더 자연스럽게 고친 문장)을 말하는데 읽기는 corrected(문법만 고친 문장)의 것이 올 때가 있음.
+// 히라가나 · 가타카나 자리만 차례대로 견줘 8할이 안 맞으면 다른 문장의 읽기로 보고 읽기 없이 채점함
+let JA_FIT_MEMO = { k: "", v: true };
+function jaFitReading(target, reading) {
+  if (!reading || LANG !== "ja") return reading || "";
+  const k = target + String.fromCharCode(1) + reading;
+  if (JA_FIT_MEMO.k !== k) {
+    const kana = [...normJaRaw(target)].filter((c) => c >= "ぁ" && c <= "ん"), r = [...normJaRaw(reading)];
+    JA_FIT_MEMO = { k, v: kana.length < 5 || lcsSeq(kana, r).filter(Boolean).length >= kana.length * 0.8 };
+  }
+  return JA_FIT_MEMO.v ? reading : "";
+}
+// 문장의 4할도 말하지 않았으면 무엇이 맞았든 통과가 아님(183). 짧은 문장은 한자 한 자가 가나 여러 자라 빼 둠
+const jaTooShort = (targetNorm, saidNorm) => targetNorm.length >= 12 && saidNorm.length < targetNorm.length * 0.4;
+
 // target(한자·숫자 포함)과 reading(히라가나)을 대조해 한자/숫자 덩어리 -> 히라가나 매핑 추출 (한자 숫자↔아라비아 숫자 별칭 포함)
 function extractKanjiReadings(target, reading) {
   const t = normJaRaw(target), r = normJaRaw(reading);
@@ -1741,21 +1756,27 @@ function extractKanjiReadings(target, reading) {
   const map = [];
   const seen = new Set();
   const add = (k, v) => { if (k && v && !seen.has(k)) { seen.add(k); map.push([k, v]); } };
-  let ri = 0;
+  // lost: 앞의 가나 자리를 읽기에서 못 찾아 지금 어디인지 모르는 상태. 다음 가나 자리를 찾을 때까지 한자 읽기를 정하지 않음.
+  // 예전에는 못 찾으면 나머지 읽기 전부를 그 한자 하나의 읽기로 삼아, 첫 낱말 「10人」만 말해도 문장 전체를 말한 것이 됐음(사용자 지적 12/29, 183)
+  let ri = 0, lost = false;
   for (let i = 0; i < parts.length; i++) {
     const p = parts[i];
     if (!KANJI_NUM_RE.test(p)) {
       const idx = r.indexOf(p, ri);
-      if (idx >= 0) ri = idx + p.length;
+      lost = idx < 0;
+      if (!lost) ri = idx + p.length;
       continue;
     }
+    if (lost) continue;
     const nextAnchor = parts[i + 1];
     let end = r.length;
     if (nextAnchor && !KANJI_NUM_RE.test(nextAnchor)) {
       const idx = r.indexOf(nextAnchor, ri + 1);
-      if (idx > ri) end = idx;
+      if (idx <= ri) { lost = true; continue; }
+      end = idx;
     }
     const rd = r.slice(ri, end);
+    if (rd.length > [...p].length * 5 + 2) { lost = true; continue; } // 한자 한 자의 읽기로는 너무 긺(承る 의 うけたまわ 가 다섯 자)
     if (rd) {
       add(p, rd);
       const pn = normJaStr(p);
@@ -2073,6 +2094,7 @@ function lcsSeq(a, b) {
   return hit;
 }
 function similarity(a, b, aReading = "") {
+  aReading = jaFitReading(a, aReading);
   if (LANG === "en") {
     const ta = normEnTokens(a), tb = normEnTokens(b);
     if (!ta.length) return 0;
@@ -2140,6 +2162,7 @@ function jaNegCanon(s) {
   return out;
 }
 function judgeSpeech(target, said, reading = "", base = 75) {
+  reading = jaFitReading(target, reading);
   const r = judgeSpeechRaw(target, said, reading, base);
   if (r.ok) return r;
   const key = [target, said, reading, base].join(String.fromCharCode(1));
@@ -2220,6 +2243,7 @@ function judgeSpeechRaw(target, said, reading = "", base = 75) {
   const strT = strip(target), strH = strip(said);
   const negT = JA_NEG_END_RE.test(reading ? strip(reading) : strT), negH = JA_NEG_END_RE.test(strH);
   const negMismatch = negT !== negH;
+  const tooShort = jaTooShort(strT, strH);
   if (rawT !== strT || rawH !== strH) tries.push({ t: [...rawT], h: [...rawH], kanjiAware: true });
   tries.push({ t: [...strT], h: [...strH], kanjiAware: true });
   // 문장 끝 말투(〜ている↔〜ています 등)만 다른 경우 동치 트라이 추가(6자 이상 문장, 뜻·시제 동일 시만)
@@ -2287,12 +2311,12 @@ function judgeSpeechRaw(target, said, reading = "", base = 75) {
     // 5~12자는 1곳, 13~30자는 2곳, 31자 초과는 12자마다 1곳
     const allow = t.length <= 4 ? 0 : t.length <= 12 ? 1 : t.length <= 30 ? 2 : Math.ceil(t.length / 12);
     const extraAllow = t.length <= 4 ? 0 : allow + 1;
-    const ok = !particle && !negMismatch && pct >= base && m.max < 2 && x.max < 3 && m.n <= allow && x.n <= extraAllow;
+    const ok = !tooShort && !particle && !negMismatch && pct >= base && m.max < 2 && x.max < 3 && m.n <= allow && x.n <= extraAllow;
     // 빠진 덩어리를 보여 줄 글
     let gap = "", cur = "";
     t.forEach((c, i) => { if (!hitT[i]) cur += c; else { if (cur.length > gap.length) gap = cur; cur = ""; } });
     if (cur.length > gap.length) gap = cur;
-    const r = { ok, pct, why: ok ? "" : negMismatch ? "긍정과 부정이 달라요" : particle ? particle : gap.length >= 2 ? `「${gap}」 부분이 다르게 들렸어요` : m.n + x.n > allow ? "글자가 여러 군데 달라요" : "" };
+    const r = { ok, pct, why: ok ? "" : tooShort ? "문장의 일부만 들렸어요" : negMismatch ? "긍정과 부정이 달라요" : particle ? particle : gap.length >= 2 ? `「${gap}」 부분이 다르게 들렸어요` : m.n + x.n > allow ? "글자가 여러 군데 달라요" : "" };
     if (!best || (r.ok && !best.ok) || (r.ok === best.ok && r.pct > best.pct)) best = r;
   }
   return best || { ok: false, pct: 0, why: "" };
@@ -2648,6 +2672,7 @@ function chunkWobbleNote(parts, wobbly) {
 // 발음 확인: 모범 문장과 내가 말한 것(음성 인식)을 맞춰 들린 곳은 초록, 안 들린 곳은 빨강
 // 일본어는 가타카나↔히라가나·한자↔가나 표기 차이를 자동 보정해 발음이 같으면 초록으로 표시한다.
 function pronDiff(target, said, reading = "") {
+  reading = jaFitReading(target, reading);
   if (LANG === "en") {
     const raw = String(target || "").replace(/[^a-zA-Z0-9'’ ]/g, " ").split(/\s+/).filter(Boolean);
     const h = normEnTokens(said);
@@ -4327,6 +4352,7 @@ const JA_CLOZE_SKIP = /^(?:は|が|を|に|で|と|も|の|へ|や|か|よ|ね|�
 // 실시간 카라오케 + 패턴 강조 + 스마트 빈칸 마운트(영어/일본어 공용)
 function mountKaraoke(hostEl, text, { reading = "", keys = [], maskMode = "open", forceBlank = "" } = {}) {
   const src = String(text || "").trim();
+  reading = jaFitReading(src, reading);
   let curMode = maskMode;
   let pieces = [];
   let enTargetWords = [];
@@ -4528,7 +4554,7 @@ function mountKaraoke(hostEl, text, { reading = "", keys = [], maskMode = "open"
     const posKana = Math.max(b.pos, jaAsKana);
     const cov = Math.min(1, Math.max(a.hit / Math.max(1, jaStr.length), b.hit / Math.max(1, kanaStr.length)));
     const reqCov = kanaStr.length <= 4 ? 0.75 : 0.85;
-    const done = cov >= reqCov && posKana >= Math.max(1, kanaStr.length - 2);
+    const done = !jaTooShort(jaStr, h) && cov >= reqCov && posKana >= Math.max(1, kanaStr.length - 2);
     if (curMode !== "blind") {
       let acc = 0;
       for (const p of pieces) {
@@ -4621,6 +4647,7 @@ function mountKaraoke(hostEl, text, { reading = "", keys = [], maskMode = "open"
 
 // 스픽 스타일 실시간 스피킹 드릴 카드 (3단계 가림 + 실시간 파란 카라오케 + 시안 일치 클린 레이아웃 + 녹음 취소/재시도)
 function speakDrillCard({ target, reading = "", ko = "", stageLabel = "", maskMode = "open", keys = [], forceBlank = "", limit = 5, onDone, autoPlayAudio = false, showAvatar = true, onMicStart = null, onPeekHint = null, cleanStage = false, onPrev = null, onSkip = null, canPrev = false, passCheck = null, autoMic = false, koOrder = "", coverOnSpeak = false, quietStop = 0, micAfterAudio = false }) {
+  reading = jaFitReading(target, reading); // 다른 문장의 읽기면 화면에도 보이지 않게
   ko = fixEnGenderKo(target, ko, { hintIfMissing: true });
   koOrder = fixEnGenderKo(target, koOrder);
   const sentHost = el("div");
