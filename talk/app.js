@@ -42,6 +42,7 @@ function backBar(label, fn) {
 }
 // 지금 보는 화면에서 한 단계 뒤로. 더 갈 곳이 없으면 false
 function goBack() {
+  if (QF) { qfClose(); return true; }
   if (!$("#modal").hidden) { closeModal(); return true; }
   if (LU) { lumenClose(); return true; }
   if (rec) { try { rec.abort(); } catch {} }
@@ -208,6 +209,7 @@ async function load() {
   M = S.meta;
   if (!pick.level) pick.level = S.profile.level;
   renderTop();
+  qfButton();
   renderHome();
   if (LANG === "ja") loadJaPitch();
   if (S.current) { renderLesson(); }
@@ -988,6 +990,7 @@ function speakBrowser(text, { slow = false, rate = 0, noNoise = false, btn = nul
 
 function speak(text, { slow = false, rate = 0, noNoise = false, btn = null, voice = undefined, ttsLang = "", onEnd = null } = {}) {
   if (!text) { onEnd?.(); return; }
+  if (QF && !QF.pane.contains(btn)) { QF.after.push(() => onEnd?.()); return; } // 말 찾기를 보는 동안 뒤 화면은 소리를 내지 않음
   if (AP.playing) plPause();
   if (LA.el && !LA.el.paused) audioStop();
   stopSpeak();
@@ -1105,7 +1108,7 @@ function plPlay(from, { single = false } = {}) {
 }
 function plPause() { if (!AP.playing) return; AP.playing = false; AP.gen++; stopSpeak(); setLessonCoachMood("listen", ""); plNotify(); }
 function plNotify() { AP.views.forEach((f) => f()); }
-function playReply(text) { plLoad(text); AP.text = text; plPlay(0); }
+function playReply(text) { if (QF) { QF.after.push(() => playReply(text)); return; } plLoad(text); AP.text = text; plPlay(0); }
 
 // 말풍선마다 붙는 조작 줄
 function playerTools(text) {
@@ -3610,7 +3613,7 @@ function dropStudy() {
 dropStudy();
 let CLIST = false; // 코스 화면에서 「회차별 문형」 목록을 보고 있음
 let CT = null; // 문형 구분하기 화면(163). 열려 있으면 코스 화면 무엇보다 먼저 그림
-let TOEIC_TIMER = null;
+let TOEIC_TIMER = null, TOEIC_CLOCK = null;
 const stopToeicTimer = () => { if (TOEIC_TIMER) { clearInterval(TOEIC_TIMER); TOEIC_TIMER = null; } };
 const stepsOf = () => {
   if (CR?.study) return [["lecture", "🎯 문형 수업"]];
@@ -4657,7 +4660,7 @@ function speakDrillCard({ target, reading = "", ko = "", stageLabel = "", maskMo
   const bar = el("i");
   const heardEl = el("div", { class: "spk-heard", lang: LANG }, "");
   const retryRecB = el("button", { type: "button", class: "spk-rec-btn retry" }, "↺ 지우고 다시 말하기");
-  const cancelRecB = el("button", { type: "button", class: "spk-rec-btn cancel" }, "✕ 취소");
+  const cancelRecB = el("button", { type: "button", class: "spk-rec-btn cancel", "data-rec-cancel": "1" }, "✕ 취소");
   const recBar = el("div", { class: "spk-rec-bar", hidden: true }, retryRecB, cancelRecB);
   const micB = el("button", { type: "button", class: "mic", title: "말하기" }, "🎤");
   const listenB = el("button", { type: "button", class: "spk-sub-btn", title: "원어민 듣기" }, "🔊");
@@ -4947,7 +4950,7 @@ function answerCard({ prompt, sub, hint, lang = SPEECH, limit = 0, onDone, big =
   const typed = el("input", { class: "paste-title", placeholder: "말 대신 적어도 돼요", lang: isTarget ? LANG : "ko" });
   const bar = el("i");
   const micB = el("button", { class: "mic" }, "🎤");
-  const cancelB = el("button", { class: "ghost-btn" }, "취소");
+  const cancelB = el("button", { class: "ghost-btn", "data-rec-cancel": "1" }, "취소");
   const retryB = el("button", { class: "ghost-btn" }, "🎤 다시 말하기");
   const submitB = el("button", { class: "primary ans-submit" }, "이대로 제출");
   const skipB = el("button", { class: "ghost-btn" }, "모르겠어요");
@@ -6146,7 +6149,7 @@ function stepPattern(body) {
               passFx({ vol: 0.08 });
               msg.textContent = "맞았어요!";
               nextB.disabled = false;
-              CR_LES_TIMER = setTimeout(() => { if (onHere()) go(i + 1); }, 900);
+              CR_LES_TIMER = qfLater(() => { if (onHere()) go(i + 1); }, 900);
             } else {
               // 짧은 조각이라 느린 속도(0.8배)로 틀면 굼뜨게 들림(사용자 지적 12/24) → 설정한 말 속도 그대로
               speak(chunks[ci], { noNoise: true });
@@ -6532,7 +6535,7 @@ function nativeThenNext(text, { minMs = 1200, set = (t) => { CR_LES_TIMER = t; }
   let endAt = 0;
   setTimeout(() => { if (alive() && !speakingBtn?.isConnected && !rec) speak(text, { onEnd: () => { endAt = Date.now(); } }); }, 350);
   if (hold || !next) return;
-  const wait = (ms) => set(setTimeout(() => {
+  const wait = (ms) => set(qfLater(() => {
     if (!alive()) return;
     const now = Date.now();
     // 소리가 끝나고 0.5초 뒤. 소리가 끝났다는 신호가 안 오면 12초에 넘어감
@@ -8666,7 +8669,9 @@ function stepToeic(body) {
 
   // 타이머 표시 바
   const timerEl = el("b", { class: "toeic-timer" }, "");
+  TOEIC_CLOCK = T;
   const tickTimer = () => {
+    if (QF) return; // 말 찾기를 보는 동안은 시계를 멈춤
     const sec = Math.floor((Date.now() - T.started) / 1000);
     if (T.limitSec > 0) {
       const left = Math.max(0, T.limitSec - sec);
@@ -9052,7 +9057,7 @@ function stepQa(body) {
         const nextBtn = el("button", { class: "primary", style: "margin-top:0", onclick: () => { clearTimeout(CR_LES_TIMER); stopSpeak(); stopMyAudio(); CR.i++; CR.qaPhase = "ask"; CR.qaRetry = false; saveCR(); renderCourse(); } }, CR.i + 1 < list.length ? "다음 질문 ▶" : "오늘 정리 ▶");
         // 맞히면 맞장구를 다 듣고 저절로 다음 질문으로. 결과를 더 보려고 화면을 건드리면 멈춤
         let touched = false;
-        const autoNext = (ms) => { if (!ok || touched || passHold(q.model_ja, said, q.model_reading || "")) return; clearTimeout(CR_LES_TIMER); CR_LES_TIMER = setTimeout(() => { if (nextBtn.isConnected && currentView === "course" && !COURSE_AWAY) nextBtn.click(); }, ms); };
+        const autoNext = (ms) => { if (!ok || touched || passHold(q.model_ja, said, q.model_reading || "")) return; clearTimeout(CR_LES_TIMER); CR_LES_TIMER = qfLater(() => { if (nextBtn.isConnected && currentView === "course" && !COURSE_AWAY) nextBtn.click(); }, ms); };
 
         body.className = "";
         put(body,
@@ -10121,7 +10126,7 @@ function renderReading(root) {
   let acc = 0;
   const ends = spans.map((s) => (acc += s.len));
   R.timer = setInterval(() => {
-    if (RD_PEEK?.pausedAt) return; // 문장 풀이를 보는 동안은 시계와 페이스를 멈춤
+    if (RD_PEEK?.pausedAt || QF) return; // 문장 풀이를 보는 동안은 시계와 페이스를 멈춤
     const sec = (Date.now() - R.t0) / 1000;
     clock.textContent = fmtTime(sec);
     if (!R.pace) return;
@@ -10374,6 +10379,7 @@ function renderAloud(root) {
     rec.resetText?.(s.ja, kanaStr);
   }
   R.timer = setInterval(() => {
+    if (QF) return;
     if (A.started) clock.textContent = fmtTime((Date.now() - A.started) / 1000);
     if (!rec) return;
     // 3초 넘게 못 나아가면 다음 낱말의 읽는 법을 바로 띄움
@@ -11289,7 +11295,7 @@ function rvGramCard(root, head, x, idx, go) {
       reveal.hidden = false;
       nextB.disabled = false;
       rvRevealFit(card, grid);
-      if (ok) VS_AUTO_TIMER = setTimeout(() => { VS_AUTO_TIMER = null; if (VS.phase === "rv" && VS.i === idx) go(idx + 1); }, 1400);
+      if (ok) VS_AUTO_TIMER = qfLater(() => { VS_AUTO_TIMER = null; if (VS.phase === "rv" && VS.i === idx) go(idx + 1); }, 1400);
     };
     return b;
   }));
@@ -11360,9 +11366,9 @@ function rvTypeCard(root, head, x, idx, go) {
       });
       put(rateSlot, rateBar);
       rateSlot.hidden = false;
-      if (autoMs > 0) VS_AUTO_TIMER = setTimeout(() => { VS_AUTO_TIMER = null; if (VS.phase === "rv" && VS.i === idx) go(idx + 1); }, autoMs);
+      if (autoMs > 0) VS_AUTO_TIMER = qfLater(() => { VS_AUTO_TIMER = null; if (VS.phase === "rv" && VS.i === idx) go(idx + 1); }, autoMs);
     } else if (ok) {
-      VS_AUTO_TIMER = setTimeout(() => { VS_AUTO_TIMER = null; if (VS.phase === "rv" && VS.i === idx) go(idx + 1); }, 1000);
+      VS_AUTO_TIMER = qfLater(() => { VS_AUTO_TIMER = null; if (VS.phase === "rv" && VS.i === idx) go(idx + 1); }, 1000);
     }
   };
   inp.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); submit(false); } });
@@ -11420,7 +11426,7 @@ function rvSilentCard(root, head, x, idx, go) {
       put(rateSlot, rateBar);
       rateSlot.hidden = false;
       rvRevealFit(card, grid);
-      if (autoMs > 0) VS_AUTO_TIMER = setTimeout(() => { VS_AUTO_TIMER = null; if (VS.phase === "rv" && VS.i === idx) go(idx + 1); }, autoMs);
+      if (autoMs > 0) VS_AUTO_TIMER = qfLater(() => { VS_AUTO_TIMER = null; if (VS.phase === "rv" && VS.i === idx) go(idx + 1); }, autoMs);
     } else if (!ok && rvRecords(x)) {
       rateBar = rvGradeBar(x, {
         current: "again",
@@ -11437,7 +11443,7 @@ function rvSilentCard(root, head, x, idx, go) {
     } else {
       rvRevealFit(card, grid);
       // 연습 단계는 1초 뒤 스스로 다음. 틀리면 정답을 읽고 「다음」을 눌러야 넘어감(178. 예전에는 카드 아무 데나 눌러도 넘어갔음)
-      if (ok) VS_AUTO_TIMER = setTimeout(() => { VS_AUTO_TIMER = null; if (VS.phase === "rv" && VS.i === idx) go(idx + 1); }, 1000);
+      if (ok) VS_AUTO_TIMER = qfLater(() => { VS_AUTO_TIMER = null; if (VS.phase === "rv" && VS.i === idx) go(idx + 1); }, 1000);
     }
   };
   giveUpB.onclick = (ev) => { ev.stopPropagation(); finishChoice(false, null); };
@@ -11494,9 +11500,9 @@ function rvListenCard(root, head, x, idx, go) {
         });
         put(rateSlot, rateBar);
         rateSlot.hidden = false;
-        if (autoMs > 0) VS_AUTO_TIMER = setTimeout(() => { VS_AUTO_TIMER = null; if (VS.phase === "rv" && VS.i === idx) go(idx + 1); }, autoMs);
+        if (autoMs > 0) VS_AUTO_TIMER = qfLater(() => { VS_AUTO_TIMER = null; if (VS.phase === "rv" && VS.i === idx) go(idx + 1); }, autoMs);
       } else {
-        VS_AUTO_TIMER = setTimeout(() => { VS_AUTO_TIMER = null; if (VS.phase === "rv" && VS.i === idx) go(idx + 1); }, 1100);
+        VS_AUTO_TIMER = qfLater(() => { VS_AUTO_TIMER = null; if (VS.phase === "rv" && VS.i === idx) go(idx + 1); }, 1100);
       }
     } else {
       speak(x.w);
@@ -11921,11 +11927,11 @@ function renderFlashcards(root) {
 
   if (VS.auto) {
     if (!isOpen && !VS.flipped) {
-      FC_TIMER = setTimeout(() => {
+      FC_TIMER = qfLater(() => {
         if (VS.phase === "flash" && VS.auto && VS.i === idx) { VS.flipped = true; renderWeak(); }
       }, 2200);
     } else {
-      FC_TIMER = setTimeout(() => {
+      FC_TIMER = qfLater(() => {
         if (VS.phase === "flash" && VS.auto && VS.i === idx) fcStep(1, true);
       }, isOpen ? 3500 : 2800);
     }
@@ -12681,6 +12687,94 @@ async function lumenRestart() {
   LU.data.msgs = [];
   lumenRender();
   lumenSend("", true);
+}
+
+// ---------- 말 찾기(v184): 어느 화면에서든 떠오른 말을 찾아 복습함에 담고, 하던 연습으로 그대로 돌아옴 ----------
+// 뒤 화면은 다시 그리지 않음. 열려 있는 동안 저절로 넘어가기(qfLater) · 소리 · 시계를 멈췄다가 닫을 때 이어 감
+let QF = null; // { pane, after: [], t0, line }
+let QF_LAST = { q: "", node: null };
+function qfLater(fn, ms) { return setTimeout(() => { if (QF) QF.after.push(fn); else fn(); }, ms); }
+const QF_ICON = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg>';
+function qfButton() {
+  if ($("#qfBtn")) return;
+  const b = el("button", { id: "qfBtn", type: "button", class: "qf-btn", title: "떠오른 말 찾기", "aria-label": "떠오른 말 찾기" }, svgEl(QF_ICON));
+  const place = (y) => { b.style.top = `${Math.max(60, Math.min(innerHeight - 110, y))}px`; };
+  place(innerHeight * (Number(localStorage.getItem("qfY")) || 0.55));
+  addEventListener("resize", () => place(innerHeight * (Number(localStorage.getItem("qfY")) || 0.55)));
+  // 글이나 단추를 가리면 위아래로 끌어 옮길 수 있음
+  let y0 = 0, top0 = 0, moved = false;
+  b.addEventListener("pointerdown", (e) => { y0 = e.clientY; top0 = b.offsetTop; moved = false; try { b.setPointerCapture(e.pointerId); } catch {} });
+  b.addEventListener("pointermove", (e) => { if (!e.buttons) return; if (Math.abs(e.clientY - y0) > 6) moved = true; if (moved) place(top0 + e.clientY - y0); });
+  b.addEventListener("pointerup", () => { if (moved) localStorage.setItem("qfY", String(b.offsetTop / innerHeight)); });
+  b.addEventListener("click", (e) => { e.stopPropagation(); if (moved) { moved = false; return; } qfOpen(); });
+  document.body.append(b);
+}
+function qfOpen() {
+  if (QF) return;
+  hideWordPop(); hidePickChip();
+  // 말하는 중이었으면 취소 단추를 누른 것과 같게(하다 만 말이 틀린 답으로 채점되지 않게)
+  if (rec) {
+    const c = [$("#liveCancel"), ...document.querySelectorAll("[data-rec-cancel]")].find((x) => x && x.getClientRects().length);
+    if (c) c.click(); else if (currentView === "read") rec.stop(); else rec.abort();
+  }
+  if (AP.playing) plPause();
+  stopSpeak(); stopMyAudio();
+  const line = LA.el && !LA.el.paused ? LA.el : null;
+  line?.pause();
+  const input = el("input", { class: "qf-in", type: "text", enterkeyhint: "search", autocomplete: "off", autocapitalize: "off", maxlength: "120", placeholder: `한국어나 ${LNAME}로 적기`, "aria-label": "찾을 말" });
+  const body = el("div", { class: "qf-body" });
+  const form = el("form", { class: "qf-form" }, input, el("button", { type: "submit", class: "qf-go" }, "찾기"));
+  form.addEventListener("submit", (e) => { e.preventDefault(); qfFind(input.value, body); });
+  const pane = el("div", { class: "qf-pane", role: "dialog", "aria-modal": "true", "aria-label": "떠오른 말 찾기" },
+    el("div", { class: "qf-box" },
+      el("div", { class: "qf-head" }, el("b", {}, "떠오른 말 찾기"), el("button", { type: "button", class: "qf-x", onclick: () => qfClose() }, "하던 연습으로")),
+      form, body));
+  pane.addEventListener("click", (e) => { if (e.target === pane) qfClose(); });
+  document.body.append(pane);
+  document.body.classList.add("qf-on");
+  QF = { pane, after: [], t0: Date.now(), line };
+  if (QF_LAST.node) { input.value = QF_LAST.q; put(body, QF_LAST.node); }
+  else put(body, el("div", { class: "qf-tip" }, `☆를 누르면 ${LNAME} 복습함에 들어가 오늘 복습부터 나와요.`));
+  input.focus(); input.select();
+}
+function qfClose() {
+  if (!QF) return;
+  const { pane, after, t0, line } = QF, ms = Date.now() - t0;
+  hideWordPop(); stopSpeak();
+  pane.remove();
+  document.body.classList.remove("qf-on");
+  QF = null;
+  // 본 시간만큼 시계를 뒤로
+  if (R.phase === "reading" && R.t0) { if (RD_PEEK?.pausedAt) RD_PEEK.pausedAt += ms; R.t0 += ms; }
+  if (R.al?.started) R.al.started += ms;
+  if (TOEIC_TIMER && TOEIC_CLOCK?.started) { TOEIC_CLOCK.started += ms; saveCR(); }
+  line?.play().catch(() => {});
+  after.forEach((f) => setTimeout(f, 400));
+}
+async function qfFind(raw, body) {
+  const q = String(raw || "").trim();
+  if (!q) return;
+  const mine = (QF_LAST = { q, node: null });
+  const show = (n) => { if (QF_LAST !== mine) return; mine.node = n; if (body.isConnected) put(body, n); else if (QF) put($(".qf-body", QF.pane), n); };
+  show(el("div", { class: "qf-tip" }, thinkingEl("찾는 중")));
+  try {
+    const r = await api("/api/vocab/find", { method: "POST", body: JSON.stringify({ q }) });
+    for (const x of r.items) if (x.savedId) { SAVED.add(x.word); SAVED_IDS.set(x.word, x.savedId); }
+    show(el("div", {}, r.items.length ? r.items.map(qfItem) : el("div", { class: "qf-tip" }, "맞는 말을 찾지 못했어요. 다르게 적어 보세요.")));
+  } catch (e) {
+    show(el("div", { class: "qf-tip" }, `찾지 못했어요. ${e.message || ""}`, el("button", { type: "button", class: "secondary", style: "width:100%;margin-top:10px", onclick: () => qfFind(q, body) }, "다시 찾기")));
+  }
+}
+function qfItem(x) {
+  const spk = el("button", { type: "button", class: "mini", title: "듣기", onclick: () => speak(x.word, { btn: spk, noNoise: true }) }, "🔊");
+  const exSpk = el("button", { type: "button", class: "mini", title: "예문 듣기", onclick: () => speak(x.ex, { btn: exSpk, noNoise: true }) }, "🔊");
+  return el("div", { class: "qf-item" },
+    el("div", { class: "qf-row" },
+      el("div", { class: "qf-w" }, el("b", { lang: LANG }, x.word), x.reading && x.reading !== x.word ? el("span", {}, x.reading) : null),
+      spk, starBtn({ text: x.word, reading: x.reading || "", meaning_ko: x.meaning_ko, kind: x.kind === "sentence" ? "sentence" : "word", ex_ja: x.ex || "", ex_ko: x.ex_ko || "" })),
+    el("div", { class: "qf-m" }, x.meaning_ko),
+    x.when_ko ? el("div", { class: "qf-when" }, x.when_ko) : null,
+    x.ex ? el("div", { class: "qf-ex" }, el("div", {}, el("div", { lang: LANG }, x.ex), el("div", { class: "qf-exko" }, x.ex_ko || "")), exSpk) : null);
 }
 
 // ---------- 탭 ----------
