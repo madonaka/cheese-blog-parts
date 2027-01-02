@@ -10763,6 +10763,7 @@ async function startReview(more = 0, silent = false, kind = "", n = 0, scope = "
     const [r, pp] = await Promise.all([
       api("/api/review/today", { method: "POST", body: JSON.stringify({ more, kind, n, scope: sc }) }),
       !kind && !silent && sc !== "word" ? api("/api/review/pats", { method: "POST", body: "{}" }).catch(() => null) : null, // 문장·문형 복습에만
+      silent && LANG === "ja" ? Promise.race([loadJaPitch(), new Promise((ok) => setTimeout(ok, 2000))]) : null, // 읽기가 없는 말의 후리가나(rvReadOf)
     ]);
     if (VS.phase !== "loading") return; // 기다리다 뒤로 나감
     rvSet(r);
@@ -11312,6 +11313,7 @@ function rvGramCard(root, head, x, idx, go) {
 }
 // 조용히 새 낱말 익히기: 소리 없이 카드로 봄(말 · 읽는 법 · 뜻 · 예문). 카드 아무 데나 누르면 다음
 function rvIntroCard(root, head, x, idx, go) {
+  const rd = x.r || rvReadOf(x.w);
   const nextB = el("button", { type: "button", class: "primary", onclick: (ev) => { ev.stopPropagation(); go(idx + 1); } }, "다음 ▶");
   const card =
     el("div", { class: "card spk-card rv-listen rv-quiz", onclick: () => go(idx + 1) },
@@ -11319,7 +11321,7 @@ function rvIntroCard(root, head, x, idx, go) {
         el("div", { class: "les-quiz-top" },
           el("span", { class: "spkc-badge st-cloze" }, "🔇 ① 새 낱말 · 보고 익히기"),
           el("div", { class: "rv-sil-q rv-intro-w", lang: LANG }, x.w),
-          x.r && x.r !== x.w ? el("div", { class: "rv-intro-r", lang: LANG === "ja" ? "ja" : "ko" }, jaPitchNode(x.w, x.r)) : null,
+          rd && rd !== x.w ? el("div", { class: "rv-intro-r", lang: LANG === "ja" ? "ja" : "ko" }, jaPitchNode(x.w, rd)) : null,
           el("div", { class: "rv-intro-m" }, x.m)),
         x.ex ? el("div", { class: "rv-ans" }, el("div", { class: "note", lang: LANG }, x.ex), x.exKo ? el("span", {}, x.exKo) : null) : null),
       nextB);
@@ -11383,8 +11385,62 @@ function rvTypeCard(root, head, x, idx, go) {
   put(root, head, card);
   setTimeout(() => { if (card.isConnected && VS.i === idx) inp.focus(); }, 60);
 }
+// 조용히 복습의 읽는 법(185. 사용자 요청 2027-01-02): 소리가 없는 판이라 문제 · 보기 · 정답의 일본어에 후리가나를 붙임
+// 담긴 읽기가 없으면 사전(ja-pitch.tsv)에서 읽기가 하나뿐인 말만 채움. 今日 처럼 갈리는 말은 틀린 읽기를 보일 수 있어 비워 둠
+function rvReadOf(w, r = "") {
+  if (LANG !== "ja" || !w) return r || "";
+  const own = jaFitReading(w, r);
+  if (own) return own;
+  const t = String(w).trim();
+  for (const suf of ["", "する", "な", "に"]) {
+    if (suf && !t.endsWith(suf)) continue;
+    const c = JA_PITCH.w2r.get(suf ? t.slice(0, -suf.length) : t);
+    if (c?.length === 1) return c[0] + suf;
+  }
+  return "";
+}
+// 한자 · 숫자 자리에만 읽기를 나눠 붙임: 締め切り + しめきり → [締|し][め][切|き][り]. 자리가 안 맞으면 null
+const FURI_RUN_RE = /[0-9０-９A-Za-zＡ-Ｚａ-ｚ〇々ヶ一-鿿㐀-䶿]/;
+const FURI_SKIP_RE = /[\s、。，．・「」『』（）()！？!?…〜~'",.:：\/-]/;
+function furiParts(w, r) {
+  const R = [...kataToHira(r)].filter((c) => !FURI_SKIP_RE.test(c)).join("");
+  const toks = [];
+  for (const c of String(w)) {
+    const k = FURI_RUN_RE.test(c) ? "run" : FURI_SKIP_RE.test(c) ? "skip" : "kana";
+    const last = toks[toks.length - 1];
+    if (last && last.k === k) last.t += c; else toks.push({ k, t: c });
+  }
+  const dead = new Set();
+  const walk = (i, j) => {
+    if (i === toks.length) return j === R.length ? [] : null;
+    const key = i + ":" + j;
+    if (dead.has(key)) return null;
+    const { k, t } = toks[i];
+    if (k !== "run") {
+      const h = k === "skip" ? "" : kataToHira(t);
+      const rest = R.startsWith(h, j) ? walk(i + 1, j + h.length) : null;
+      if (rest) return [{ t }, ...rest];
+    } else {
+      for (let e = j + 1; e <= Math.min(R.length, j + [...t].length * 5 + 2); e++) {
+        const rest = walk(i + 1, e);
+        if (rest) return [{ t, r: R.slice(j, e) }, ...rest];
+      }
+    }
+    dead.add(key);
+    return null;
+  };
+  return walk(0, 0);
+}
+function furiNode(w, r) {
+  const rd = LANG === "ja" && FURI_RUN_RE.test(w || "") ? rvReadOf(w, r) : "";
+  if (!rd || rd === w) return String(w || "");
+  const parts = furiParts(w, rd) || ([...w].length <= 12 ? [{ t: w, r: rd }] : null);
+  if (!parts) return String(w);
+  return el("bdi", { class: "furi", lang: "ja" }, parts.map((p) => (p.r && p.r !== p.t.toLowerCase() ? el("ruby", {}, p.t, el("rt", {}, p.r)) : p.t)));
+}
 function rvSilentCard(root, head, x, idx, go) {
   if (x.gram) return rvGramCard(root, head, x, idx, go);
+  const rdOf = new Map([...(RV?.items || []), ...(VS.queue || []), x].filter((y) => y.w && y.r).map((y) => [y.w, y.r]));
   const toKo = x.type === "listen"; // 영어 → 뜻
   const answer = toKo ? x.m : x.w;
   if (!x._sil) {
@@ -11400,7 +11456,7 @@ function rvSilentCard(root, head, x, idx, go) {
   const blanked = !toKo && x.useEx && x.ex ? x.ex.replace(new RegExp(esc(x.w), "i"), "_____") : "";
   const hasBlank = blanked.includes("_____");
   // 정답은 보기에서 초록으로 표시되므로 아래에는 「말 · 뜻」 한 줄과 예문만(카드 안에서도 스크롤이 안 생기게 짧게)
-  const reveal = el("div", { class: "rv-ans", hidden: true }, el("b", {}, `${x.w} · ${x.m}`), x.ex ? el("div", { class: "note", lang: LANG }, x.ex) : null);
+  const reveal = el("div", { class: "rv-ans", hidden: true }, el("b", {}, furiNode(x.w, x.r), ` · ${x.m}`), x.ex ? el("div", { class: "note", lang: LANG }, x.ex) : null);
   const rateSlot = el("div", { class: "rv-rate-slot", hidden: true });
   let rateBar = null;
   const nextB = el("button", { type: "button", class: "primary", disabled: true, onclick: () => go(idx + 1) }, idx + 1 >= VS.queue.length ? "끝내기 ▶" : "다음 ▶");
@@ -11412,7 +11468,7 @@ function rvSilentCard(root, head, x, idx, go) {
     giveUpB.hidden = true;
     rvRecord(x, ok);
     if (!ok) rvRepeat(x, idx);
-    grid.querySelectorAll("button").forEach((bb) => { bb.disabled = true; if (bb.textContent === answer) bb.classList.add("ok"); });
+    grid.querySelectorAll("button").forEach((bb) => { bb.disabled = true; if (bb._c === answer) bb.classList.add("ok"); });
     if (!ok && clickedBtn) clickedBtn.classList.add("bad");
     reveal.hidden = false;
     nextB.disabled = false;
@@ -11448,7 +11504,8 @@ function rvSilentCard(root, head, x, idx, go) {
   };
   giveUpB.onclick = (ev) => { ev.stopPropagation(); finishChoice(false, null); };
   const grid = el("div", { class: "rv-choices" }, x._sil.map((c) => {
-    const b = el("button", { type: "button", class: "choice", lang: toKo ? "ko" : LANG }, c);
+    const b = el("button", { type: "button", class: "choice", lang: toKo ? "ko" : LANG }, toKo ? c : furiNode(c, rdOf.get(c)));
+    b._c = c; // 후리가나가 섞이면 textContent 로는 정답을 못 견줌
     b.onclick = (ev) => { ev.stopPropagation(); finishChoice(c === answer, b); };
     return b;
   }));
@@ -11457,7 +11514,7 @@ function rvSilentCard(root, head, x, idx, go) {
       el("div", { class: "les-quiz-scroll" },
         el("div", { class: "les-quiz-top" },
           el("span", { class: "spkc-badge st-cloze" }, "🔇 " + (x.again ? "🔁 다시 · " : ({ pick: "② ", mean: "③ ", final: "④ 마지막 확인 · " }[x.stage] || "")) + (toKo ? `${LNAME} 보고 뜻 고르기` : hasBlank ? "빈칸에 들어갈 말 고르기" : `뜻 보고 ${LNAME} 고르기`)),
-          toKo ? el("div", { class: "rv-sil-q", lang: LANG }, x.w)
+          toKo ? el("div", { class: "rv-sil-q", lang: LANG }, furiNode(x.w, x.r))
             : hasBlank ? [el("div", { class: "rv-sil-q", lang: LANG }, blanked), el("div", { class: "note" }, x.exKo || x.m)]
             : el("div", { class: "rv-sil-q" }, x.m)),
         grid, giveUpB, el("div", { class: "les-why-slot" }, reveal, rateSlot)),
